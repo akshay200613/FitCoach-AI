@@ -82,4 +82,20 @@ export const api = {
 
   // Account
   deleteAccount: () => request('/auth/account', { method: 'DELETE' }),
+
+  // Admin
+  getAdminOverview: () => request('/admin/overview'),
+  getAdminActions: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.category && params.category !== 'all') qs.set('category', params.category);
+    if (params.user_id) qs.set('user_id', params.user_id);
+    if (params.search) qs.set('search', params.search);
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.offset) qs.set('offset', String(params.offset));
+    const query = qs.toString();
+    return request(`/admin/actions${query ? `?${query}` : ''}`);
+  },
+  getAdminUsers: () => request('/admin/users'),
+  updateUserRole: (userId, role) =>
+    request(`/admin/users/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
 };

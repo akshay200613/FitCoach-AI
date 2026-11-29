@@ -1,8 +1,8 @@
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, status
 from pydantic import BaseModel
-from ..database import get_connection
-from ..auth import hash_password, verify_password, create_access_token, get_current_user
+from ..database import get_connection, log_activity
+from ..auth import hash_password, verify_password, create_access_token, get_current_user, is_user_admin, get_admin_emails
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -22,49 +22,65 @@ def register(body: RegisterRequest):
     if "@" not in body.email:
         raise HTTPException(status_code=400, detail="Valid email address is required")
 
+    clean_email = body.email.lower().strip()
+    clean_name = body.full_name.strip()
+
     conn = get_connection()
     try:
-        existing = conn.execute("SELECT id FROM users WHERE email = ?", (body.email.lower().strip(),)).fetchone()
+        existing = conn.execute("SELECT id FROM users WHERE email = ?", (clean_email,)).fetchone()
         if existing:
             raise HTTPException(status_code=409, detail="Email already registered")
+
+        user_count = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()["cnt"]
+        role = "admin" if (user_count == 0 or clean_email in get_admin_emails()) else "user"
 
         user_id = str(uuid.uuid4())
         hashed = hash_password(body.password)
 
         conn.execute(
-            "INSERT INTO users (id, email, password, full_name) VALUES (?, ?, ?, ?)",
-            (user_id, body.email.lower().strip(), hashed, body.full_name.strip()),
+            "INSERT INTO users (id, email, password, full_name, role) VALUES (?, ?, ?, ?, ?)",
+            (user_id, clean_email, hashed, clean_name, role),
         )
         conn.commit()
 
-        token = create_access_token(user_id, body.email.lower().strip())
-        return {
-            "token": token,
-            "user": {
-                "id": user_id,
-                "email": body.email.lower().strip(),
-                "full_name": body.full_name.strip(),
-                "onboarding_completed": 0,
-            }
+        log_activity(user_id, "USER_REGISTERED", "auth", f"New account registered ({role})", clean_email, clean_name)
+
+        token = create_access_token(user_id, clean_email)
+        user_payload = {
+            "id": user_id,
+            "email": clean_email,
+            "full_name": clean_name,
+            "role": role,
+            "is_admin": role == "admin",
+            "onboarding_completed": 0,
         }
+        return {"token": token, "user": user_payload}
     finally:
         conn.close()
 
 @router.post("/login")
 def login(body: LoginRequest):
+    clean_email = body.email.lower().strip()
     conn = get_connection()
     try:
-        user = conn.execute("SELECT * FROM users WHERE email = ?", (body.email.lower().strip(),)).fetchone()
+        user = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
         if not user or not verify_password(body.password, user["password"]):
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
+        user_dict = dict(user)
+        admin_flag = is_user_admin(user_dict)
         token = create_access_token(user["id"], user["email"])
+
+        log_activity(user["id"], "USER_LOGIN", "auth", "Signed in to account", user["email"], user["full_name"])
+
         return {
             "token": token,
             "user": {
                 "id": user["id"],
                 "email": user["email"],
                 "full_name": user["full_name"],
+                "role": "admin" if admin_flag else (user.get("role") or "user"),
+                "is_admin": admin_flag,
                 "onboarding_completed": user["onboarding_completed"],
             }
         }
@@ -77,21 +93,24 @@ def get_me(current_user: dict = Depends(get_current_user)):
     conn = get_connection()
     try:
         user = conn.execute(
-            "SELECT id, email, full_name, onboarding_completed, created_at FROM users WHERE id = ?",
+            "SELECT id, email, full_name, role, onboarding_completed, created_at FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
+
+        user_dict = dict(user)
+        user_dict["is_admin"] = is_user_admin(user_dict)
 
         profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
         health = conn.execute("SELECT * FROM health_profiles WHERE user_id = ?", (user_id,)).fetchone()
         goals = conn.execute("SELECT * FROM fitness_goals WHERE user_id = ?", (user_id,)).fetchone()
 
         return {
-            "user": dict(user),
-            "profile": dict(profile) if profile else None,
-            "health": dict(health) if health else None,
-            "goals": dict(goals) if goals else None,
+            "user": user_dict,
+            "profile": profile,
+            "health": health,
+            "goals": goals,
         }
     finally:
         conn.close()
@@ -99,6 +118,8 @@ def get_me(current_user: dict = Depends(get_current_user)):
 @router.delete("/account")
 def delete_account(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    user_email = current_user.get("email", "")
+    user_name = current_user.get("full_name", "")
     conn = get_connection()
     try:
         with conn:
@@ -112,6 +133,7 @@ def delete_account(current_user: dict = Depends(get_current_user)):
             conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM user_profiles WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        log_activity(None, "ACCOUNT_DELETED", "auth", f"Deleted account ({user_email})", user_email, user_name)
         return {"message": "Account deleted successfully"}
     finally:
         conn.close()

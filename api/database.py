@@ -1,5 +1,7 @@
 import os
 import ssl
+import uuid
+import json
 import sqlite3
 import urllib.parse
 from pathlib import Path
@@ -166,6 +168,7 @@ def init_db():
                 email TEXT UNIQUE NOT NULL,
                 password TEXT NOT NULL,
                 full_name TEXT NOT NULL,
+                role TEXT DEFAULT 'user',
                 created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
                 updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
                 onboarding_completed INTEGER DEFAULT 0
@@ -282,14 +285,77 @@ def init_db():
                 created_at {ts_type} DEFAULT CURRENT_TIMESTAMP
             );
 
+            CREATE TABLE IF NOT EXISTS activity_logs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT,
+                user_email TEXT DEFAULT '',
+                user_name TEXT DEFAULT '',
+                action TEXT NOT NULL,
+                category TEXT NOT NULL,
+                details TEXT DEFAULT '',
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
+
             CREATE INDEX IF NOT EXISTS idx_sessions_user ON workout_sessions(user_id);
             CREATE INDEX IF NOT EXISTS idx_sets_session ON completed_sets(session_id);
             CREATE INDEX IF NOT EXISTS idx_progress_user ON progress_measurements(user_id);
             CREATE INDEX IF NOT EXISTS idx_ai_conv_user ON ai_conversations(user_id);
+            CREATE INDEX IF NOT EXISTS idx_activity_created ON activity_logs(created_at);
+            CREATE INDEX IF NOT EXISTS idx_activity_user ON activity_logs(user_id);
             """)
+            # Safe migration for existing databases missing 'role' column on users
+            try:
+                if pg_url:
+                    conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT DEFAULT 'user'")
+                else:
+                    cols = [r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()]
+                    if "role" not in cols:
+                        conn.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
+            except Exception:
+                pass
         _db_initialized = True
     finally:
         conn.close()
+
+
+def log_activity(
+    user_id: str | None,
+    action: str,
+    category: str,
+    details: str | dict = "",
+    user_email: str | None = None,
+    user_name: str | None = None,
+):
+    """Record a user or system action in activity_logs without interrupting the caller."""
+    try:
+        details_str = json.dumps(details) if isinstance(details, dict) else str(details or "")
+        conn = get_connection()
+        try:
+            if user_id and (user_email is None or user_name is None):
+                u = conn.execute(
+                    "SELECT email, full_name FROM users WHERE id = ?", (user_id,)
+                ).fetchone()
+                if u:
+                    user_email = user_email or u.get("email", "")
+                    user_name = user_name or u.get("full_name", "")
+            with conn:
+                conn.execute(
+                    """INSERT INTO activity_logs (id, user_id, user_email, user_name, action, category, details)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        str(uuid.uuid4()),
+                        user_id,
+                        user_email or "",
+                        user_name or "",
+                        action,
+                        category,
+                        details_str,
+                    ),
+                )
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"Activity log error: {e}")
 
 
 # Auto-initialize on import

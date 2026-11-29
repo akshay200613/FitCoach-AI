@@ -10,6 +10,7 @@ import Progress from './pages/Progress';
 import AICoach from './pages/AICoach';
 import Nutrition from './pages/Nutrition';
 import Profile from './pages/Profile';
+import Admin from './pages/Admin';
 import Layout from './components/Layout';
 
 function ProtectedRoute({ children }) {
@@ -54,6 +55,7 @@ function AppRoutes() {
         <Route path="/coach" element={<AICoach />} />
         <Route path="/nutrition" element={<Nutrition />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/admin" element={<Admin />} />
       </Route>
       <Route path="*" element={<Navigate to="/" />} />
     </Routes>

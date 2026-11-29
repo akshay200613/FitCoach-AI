@@ -2,7 +2,7 @@ import uuid
 import json
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection
+from ..database import get_connection, log_activity
 from ..auth import get_current_user
 from ..ai_engine import chat_with_ai, generate_nutrition_plan
 
@@ -70,6 +70,7 @@ async def chat(body: ChatRequest, current_user: dict = Depends(get_current_user)
                 (ai_msg_id, user_id, "assistant", reply),
             )
 
+        log_activity(user_id, "AI_CHAT_SENT", "ai", f"Asked AI Coach: {body.message[:80]}")
         return {"reply": reply}
     finally:
         conn.close()
@@ -94,6 +95,7 @@ def clear_ai_history(current_user: dict = Depends(get_current_user)):
     try:
         with conn:
             conn.execute("DELETE FROM ai_conversations WHERE user_id = ?", (user_id,))
+        log_activity(user_id, "AI_HISTORY_CLEARED", "ai", "Cleared AI Coach conversation history")
         return {"message": "History cleared"}
     finally:
         conn.close()
@@ -137,6 +139,7 @@ async def create_nutrition(body: NutritionRequest, current_user: dict = Depends(
                     (str(uuid.uuid4()), user_id, body.diet_preference, nutrition["daily_calories"], nutrition["protein_g"], nutrition["carbs_g"], nutrition["fats_g"], nutrition["water_ml"], json.dumps(nutrition.get("meals") or [])),
                 )
 
+        log_activity(user_id, "NUTRITION_GENERATED", "ai", f"Generated {body.diet_preference} plan ({nutrition['daily_calories']} kcal)")
         return {"nutrition": nutrition}
     finally:
         conn.close()

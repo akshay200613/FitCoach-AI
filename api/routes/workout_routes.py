@@ -3,7 +3,7 @@ import json
 import datetime
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection
+from ..database import get_connection, log_activity
 from ..auth import get_current_user
 from ..ai_engine import generate_workout_plan
 
@@ -94,6 +94,7 @@ async def generate_plan(current_user: dict = Depends(get_current_user)):
                 (plan_id, user_id, plan_name, json.dumps(plan)),
             )
 
+        log_activity(user_id, "WORKOUT_PLAN_GENERATED", "workout", f"Generated plan: {plan_name}")
         return {"plan": {"id": plan_id, **plan}}
     finally:
         conn.close()
@@ -145,6 +146,7 @@ def start_session(body: StartSessionRequest, current_user: dict = Depends(get_cu
                 "INSERT INTO workout_sessions (id, user_id, plan_id, day_name, workout_name) VALUES (?,?,?,?,?)",
                 (session_id, user_id, body.plan_id, body.day_name, body.workout_name),
             )
+        log_activity(user_id, "WORKOUT_STARTED", "workout", f"Started {body.day_name} ({body.workout_name})")
         return {"session_id": session_id}
     finally:
         conn.close()
@@ -163,6 +165,12 @@ def record_set(body: RecordSetRequest, current_user: dict = Depends(get_current_
                    VALUES (?,?,?,?,?,?,?,?)""",
                 (set_id, body.session_id, body.exercise_name, body.set_number, body.reps or 0, body.weight_kg or 0.0, completed_int, skipped_int),
             )
+        log_activity(
+            current_user["id"],
+            "WORKOUT_SET_LOGGED",
+            "workout",
+            f"{body.exercise_name} — Set {body.set_number} ({'Skipped' if body.skipped else f'{body.reps} reps @ {body.weight_kg}kg'})",
+        )
         return {"message": "Set recorded"}
     finally:
         conn.close()
@@ -179,6 +187,7 @@ def complete_session(body: CompleteSessionRequest, current_user: dict = Depends(
                    WHERE id = ? AND user_id = ?""",
                 (body.total_duration_minutes or 0, body.session_id, user_id),
             )
+        log_activity(user_id, "WORKOUT_COMPLETED", "workout", f"Completed workout ({body.total_duration_minutes or 0} min)")
         return {"message": "Workout completed!"}
     finally:
         conn.close()

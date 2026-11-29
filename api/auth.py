@@ -2,12 +2,26 @@ import os
 import datetime
 import bcrypt
 import jwt
-from fastapi import HTTPException, Security, Request, status
+from fastapi import HTTPException, Security, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from .database import get_connection
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "228140238f218d0dcc7df396e944a63223feceaf4afe9519d10cad343b13fcb6")
 security = HTTPBearer(auto_error=False)
+
+
+def get_admin_emails() -> set[str]:
+    raw = os.environ.get("ADMIN_EMAILS", "")
+    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+
+
+def is_user_admin(user: dict | None) -> bool:
+    if not user:
+        return False
+    if (user.get("role") or "").lower() == "admin":
+        return True
+    email = (user.get("email") or "").strip().lower()
+    return bool(email and email in get_admin_emails())
 
 
 def hash_password(password: str) -> str:
@@ -46,7 +60,6 @@ async def get_current_user(
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=["HS256"])
         user_id = payload.get("id")
-        email = payload.get("email")
         if not user_id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -66,7 +79,7 @@ async def get_current_user(
     conn = get_connection()
     try:
         user = conn.execute(
-            "SELECT id, email, full_name, onboarding_completed FROM users WHERE id = ?",
+            "SELECT id, email, full_name, role, onboarding_completed FROM users WHERE id = ?",
             (user_id,),
         ).fetchone()
         if not user:
@@ -74,6 +87,17 @@ async def get_current_user(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="User not found",
             )
-        return dict(user)
+        user_dict = dict(user)
+        user_dict["is_admin"] = is_user_admin(user_dict)
+        return user_dict
     finally:
         conn.close()
+
+
+async def require_admin(current_user: dict = Depends(get_current_user)) -> dict:
+    if not current_user.get("is_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin access required",
+        )
+    return current_user

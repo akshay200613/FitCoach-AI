@@ -12,6 +12,7 @@ import {
   Menu,
   X,
   LogOut,
+  Shield,
 } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 
@@ -37,8 +38,16 @@ export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  const isAdmin = Boolean(user?.is_admin || user?.role === 'admin');
+  const visibleNavItems = isAdmin
+    ? [...navItems, { to: '/admin', label: 'Admin', icon: Shield }]
+    : navItems;
+  const visibleMoreItems = isAdmin
+    ? [...moreItems, { to: '/admin', label: 'Admin', icon: Shield }]
+    : moreItems;
+
   const displayName = user?.full_name || user?.name || user?.email || 'Athlete';
-  const isMoreRouteActive = moreItems.some((item) =>
+  const isMoreRouteActive = visibleMoreItems.some((item) =>
     location.pathname.startsWith(item.to)
   );
 
@@ -64,7 +73,7 @@ export default function Layout() {
 
         {/* Navigation Links */}
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Main navigation">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <NavLink
@@ -154,7 +163,7 @@ export default function Layout() {
               </div>
 
               <div className="space-y-1">
-                {moreItems.map((item) => {
+                {visibleMoreItems.map((item) => {
                   const Icon = item.icon;
                   return (
                     <NavLink

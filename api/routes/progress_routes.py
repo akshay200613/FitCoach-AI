@@ -3,7 +3,7 @@ import datetime
 from collections import Counter
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from ..database import get_connection
+from ..database import get_connection, log_activity
 from ..auth import get_current_user
 
 router = APIRouter(prefix="/progress", tags=["progress"])
@@ -56,6 +56,7 @@ def add_measurement(body: MeasurementRequest, current_user: dict = Depends(get_c
                         (body.weight_kg, bmi, user_id),
                     )
 
+        log_activity(user_id, "MEASUREMENT_ADDED", "progress", f"Logged measurements (weight: {body.weight_kg or '-'} kg)")
         return {"message": "Measurement recorded"}
     finally:
         conn.close()
@@ -123,6 +124,7 @@ def delete_measurement(measurement_id: str, current_user: dict = Depends(get_cur
     try:
         with conn:
             conn.execute("DELETE FROM progress_measurements WHERE id = ? AND user_id = ?", (measurement_id, user_id))
+        log_activity(user_id, "MEASUREMENT_DELETED", "progress", f"Deleted measurement {measurement_id}")
         return {"message": "Measurement deleted"}
     finally:
         conn.close()

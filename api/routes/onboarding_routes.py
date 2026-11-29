@@ -3,7 +3,7 @@ import json
 from typing import Any
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection
+from ..database import get_connection, log_activity
 from ..auth import get_current_user
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
@@ -69,6 +69,7 @@ def save_profile(body: ProfileRequest, current_user: dict = Depends(get_current_
                        VALUES (?,?,?,?,?,?,?,?)""",
                     (str(uuid.uuid4()), user_id, body.age, body.gender, body.height_cm, body.current_weight_kg, body.target_weight_kg, bmi),
                 )
+        log_activity(user_id, "PROFILE_SAVED", "onboarding", f"Saved personal metrics (BMI: {bmi})")
         return {"message": "Profile saved", "bmi": bmi}
     finally:
         conn.close()
@@ -94,6 +95,7 @@ def save_health(body: HealthRequest, current_user: dict = Depends(get_current_us
                        VALUES (?,?,?,?,?,?,?,?)""",
                     (str(uuid.uuid4()), user_id, body.medical_conditions or "", body.injuries or "", body.joint_pain or "", body.exercises_to_avoid or "", active_int, body.additional_info or ""),
                 )
+        log_activity(user_id, "HEALTH_UPDATED", "onboarding", "Updated health & injury assessment")
         return {"message": "Health profile saved"}
     finally:
         conn.close()
@@ -115,6 +117,7 @@ def save_experience(body: ExperienceRequest, current_user: dict = Depends(get_cu
                     "INSERT INTO user_profiles (id, user_id, fitness_experience, exercise_duration) VALUES (?,?,?,?)",
                     (str(uuid.uuid4()), user_id, body.fitness_experience, body.exercise_duration),
                 )
+        log_activity(user_id, "EXPERIENCE_UPDATED", "onboarding", f"Set fitness experience: {body.fitness_experience}")
         return {"message": "Experience saved"}
     finally:
         conn.close()
@@ -137,6 +140,7 @@ def save_preferences(body: PreferencesRequest, current_user: dict = Depends(get_
                     "INSERT INTO user_profiles (id, user_id, workout_location, workout_days_per_week, workout_duration, available_equipment) VALUES (?,?,?,?,?,?)",
                     (str(uuid.uuid4()), user_id, body.workout_location, body.workout_days_per_week, body.workout_duration, eq_json),
                 )
+        log_activity(user_id, "PREFERENCES_UPDATED", "onboarding", f"{body.workout_days_per_week} days/wk at {body.workout_location}")
         return {"message": "Preferences saved"}
     finally:
         conn.close()
@@ -159,6 +163,7 @@ def save_goals(body: GoalsRequest, current_user: dict = Depends(get_current_user
                     (str(uuid.uuid4()), user_id, body.primary_goal, body.secondary_goal, body.target_timeline),
                 )
             conn.execute("UPDATE users SET onboarding_completed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (user_id,))
+        log_activity(user_id, "GOALS_UPDATED", "onboarding", f"Primary goal: {body.primary_goal}")
         return {"message": "Goals saved"}
     finally:
         conn.close()
@@ -231,6 +236,7 @@ def update_profile(fields: dict[str, Any], current_user: dict = Depends(get_curr
                 values.append(user_id)
                 conn.execute(f"UPDATE user_profiles SET {', '.join(updates)} WHERE user_id=?", tuple(values))
 
+        log_activity(user_id, "PROFILE_UPDATED", "profile", f"Updated profile fields: {', '.join(fields.keys())}")
         return {"message": "Profile updated"}
     finally:
         conn.close()

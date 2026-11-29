@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 
 from .database import get_postgres_url
-from .routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes
+from .routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes, admin_routes
 
 app = FastAPI(
     title="FitCoach AI API",
@@ -63,6 +63,7 @@ api_router.include_router(onboarding_routes.router)
 api_router.include_router(workout_routes.router)
 api_router.include_router(progress_routes.router)
 api_router.include_router(ai_routes.router)
+api_router.include_router(admin_routes.router)
 
 app.include_router(api_router)
 
