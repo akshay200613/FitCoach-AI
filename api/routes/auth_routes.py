@@ -37,11 +37,17 @@ def register(body: RegisterRequest):
         user_id = str(uuid.uuid4())
         hashed = hash_password(body.password)
 
-        conn.execute(
-            "INSERT INTO users (id, email, password, full_name, role) VALUES (?, ?, ?, ?, ?)",
-            (user_id, clean_email, hashed, clean_name, role),
-        )
-        conn.commit()
+        try:
+            conn.execute(
+                "INSERT INTO users (id, email, password, full_name, role) VALUES (?, ?, ?, ?, ?)",
+                (user_id, clean_email, hashed, clean_name, role),
+            )
+            conn.commit()
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "unique" in msg or "duplicate" in msg or "integrity" in msg:
+                raise HTTPException(status_code=409, detail="Email already registered")
+            raise
 
         log_activity(user_id, "USER_REGISTERED", "auth", f"New account registered ({role})", clean_email, clean_name)
 

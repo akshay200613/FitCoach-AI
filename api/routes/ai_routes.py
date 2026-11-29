@@ -52,17 +52,21 @@ async def chat(body: ChatRequest, current_user: dict = Depends(get_current_user)
             (user_id,),
         ).fetchall()
         history = list(reversed(history_rows))
+    finally:
+        conn.close()
 
-        context = {
-            "profile": profile,
-            "health": health,
-            "goals": goals,
-            "recentSessions": recent_sessions,
-            "activePlan": active_plan,
-        }
+    context = {
+        "profile": profile,
+        "health": health,
+        "goals": goals,
+        "recentSessions": recent_sessions,
+        "activePlan": active_plan,
+    }
 
-        reply = await chat_with_ai(body.message, context, history)
+    reply = await chat_with_ai(body.message, context, history)
 
+    conn = get_connection()
+    try:
         ai_msg_id = str(uuid.uuid4())
         with conn:
             conn.execute(
@@ -107,22 +111,26 @@ async def create_nutrition(body: NutritionRequest, current_user: dict = Depends(
     try:
         profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
         goals = conn.execute("SELECT * FROM fitness_goals WHERE user_id = ?", (user_id,)).fetchone()
+    finally:
+        conn.close()
 
-        if not profile:
-            raise HTTPException(status_code=400, detail="Complete your profile first")
+    if not profile:
+        raise HTTPException(status_code=400, detail="Complete your profile first")
 
-        nutrition = await generate_nutrition_plan({
-            "age": profile["age"],
-            "gender": profile["gender"],
-            "weight_kg": profile["current_weight_kg"],
-            "height_cm": profile["height_cm"],
-            "target_weight_kg": profile["target_weight_kg"],
-            "goal": goals["primary_goal"] if goals else "general fitness",
-            "diet_preference": body.diet_preference or "non-vegetarian",
-            "fitness_experience": profile["fitness_experience"],
-            "workout_days": profile["workout_days_per_week"],
-        })
+    nutrition = await generate_nutrition_plan({
+        "age": profile["age"],
+        "gender": profile["gender"],
+        "weight_kg": profile["current_weight_kg"],
+        "height_cm": profile["height_cm"],
+        "target_weight_kg": profile["target_weight_kg"],
+        "goal": goals["primary_goal"] if goals else "general fitness",
+        "diet_preference": body.diet_preference or "non-vegetarian",
+        "fitness_experience": profile["fitness_experience"],
+        "workout_days": profile["workout_days_per_week"],
+    })
 
+    conn = get_connection()
+    try:
         existing = conn.execute("SELECT id FROM nutrition_profiles WHERE user_id = ?", (user_id,)).fetchone()
         with conn:
             if existing:

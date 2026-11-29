@@ -50,43 +50,47 @@ async def generate_plan(current_user: dict = Depends(get_current_user)):
         health = conn.execute("SELECT * FROM health_profiles WHERE user_id = ?", (user_id,)).fetchone()
         goals = conn.execute("SELECT * FROM fitness_goals WHERE user_id = ?", (user_id,)).fetchone()
         user = conn.execute("SELECT full_name FROM users WHERE id = ?", (user_id,)).fetchone()
+    finally:
+        conn.close()
 
-        if not profile or not goals:
-            raise HTTPException(status_code=400, detail="Please complete your profile and set your goals first")
+    if not profile or not goals:
+        raise HTTPException(status_code=400, detail="Please complete your profile and set your goals first")
 
-        equipment = []
-        try:
-            equipment = json.loads(profile["available_equipment"] or "[]")
-        except Exception:
-            pass
+    equipment = []
+    try:
+        equipment = json.loads(profile["available_equipment"] or "[]")
+    except Exception:
+        pass
 
-        user_context = {
-            "name": user["full_name"],
-            "age": profile["age"],
-            "gender": profile["gender"],
-            "height_cm": profile["height_cm"],
-            "weight_kg": profile["current_weight_kg"],
-            "target_weight_kg": profile["target_weight_kg"],
-            "bmi": profile["bmi"],
-            "fitness_experience": profile["fitness_experience"],
-            "exercise_duration": profile["exercise_duration"],
-            "workout_location": profile["workout_location"],
-            "workout_days": profile["workout_days_per_week"],
-            "workout_duration": profile["workout_duration"],
-            "equipment": equipment,
-            "medical_conditions": health["medical_conditions"] if health else "",
-            "injuries": health["injuries"] if health else "",
-            "joint_pain": health["joint_pain"] if health else "",
-            "exercises_to_avoid": health["exercises_to_avoid"] if health else "",
-            "primary_goal": goals["primary_goal"],
-            "secondary_goal": goals["secondary_goal"],
-            "target_timeline": goals["target_timeline"],
-        }
+    user_context = {
+        "name": user["full_name"] if user else current_user.get("full_name", "Athlete"),
+        "age": profile["age"],
+        "gender": profile["gender"],
+        "height_cm": profile["height_cm"],
+        "weight_kg": profile["current_weight_kg"],
+        "target_weight_kg": profile["target_weight_kg"],
+        "bmi": profile["bmi"],
+        "fitness_experience": profile["fitness_experience"],
+        "exercise_duration": profile["exercise_duration"],
+        "workout_location": profile["workout_location"],
+        "workout_days": profile["workout_days_per_week"],
+        "workout_duration": profile["workout_duration"],
+        "equipment": equipment,
+        "medical_conditions": health["medical_conditions"] if health else "",
+        "injuries": health["injuries"] if health else "",
+        "joint_pain": health["joint_pain"] if health else "",
+        "exercises_to_avoid": health["exercises_to_avoid"] if health else "",
+        "primary_goal": goals["primary_goal"],
+        "secondary_goal": goals["secondary_goal"],
+        "target_timeline": goals["target_timeline"],
+    }
 
-        plan = await generate_workout_plan(user_context)
-        plan_id = str(uuid.uuid4())
-        plan_name = plan.get("planName") or "My Workout Plan"
+    plan = await generate_workout_plan(user_context)
+    plan_id = str(uuid.uuid4())
+    plan_name = plan.get("planName") or "My Workout Plan"
 
+    conn = get_connection()
+    try:
         with conn:
             conn.execute("UPDATE workout_plans SET is_active = 0 WHERE user_id = ?", (user_id,))
             conn.execute(
@@ -153,12 +157,20 @@ def start_session(body: StartSessionRequest, current_user: dict = Depends(get_cu
 
 @router.post("/session/set")
 def record_set(body: RecordSetRequest, current_user: dict = Depends(get_current_user)):
+    user_id = current_user["id"]
     set_id = str(uuid.uuid4())
     skipped_int = 1 if body.skipped else 0
     completed_int = 0 if body.skipped else 1
 
     conn = get_connection()
     try:
+        owned_session = conn.execute(
+            "SELECT id FROM workout_sessions WHERE id = ? AND user_id = ?",
+            (body.session_id, user_id),
+        ).fetchone()
+        if not owned_session:
+            raise HTTPException(status_code=404, detail="Workout session not found")
+
         with conn:
             conn.execute(
                 """INSERT INTO completed_sets (id, session_id, exercise_name, set_number, reps, weight_kg, completed, skipped)
@@ -166,7 +178,7 @@ def record_set(body: RecordSetRequest, current_user: dict = Depends(get_current_
                 (set_id, body.session_id, body.exercise_name, body.set_number, body.reps or 0, body.weight_kg or 0.0, completed_int, skipped_int),
             )
         log_activity(
-            current_user["id"],
+            user_id,
             "WORKOUT_SET_LOGGED",
             "workout",
             f"{body.exercise_name} — Set {body.set_number} ({'Skipped' if body.skipped else f'{body.reps} reps @ {body.weight_kg}kg'})",

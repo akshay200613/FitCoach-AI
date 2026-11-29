@@ -23,8 +23,23 @@ export function AuthProvider({ children }) {
     const handleUnauthorized = () => {
       setUser(null);
     };
+    const handleStorage = (e) => {
+      if (e.key === 'fitcoach_token') {
+        if (!e.newValue) {
+          setUser(null);
+        } else {
+          api.getMe()
+            .then(data => { setUser(data.user); })
+            .catch(() => { setUser(null); });
+        }
+      }
+    };
     window.addEventListener('fitcoach:unauthorized', handleUnauthorized);
-    return () => window.removeEventListener('fitcoach:unauthorized', handleUnauthorized);
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('fitcoach:unauthorized', handleUnauthorized);
+      window.removeEventListener('storage', handleStorage);
+    };
   }, []);
 
   const login = async (email, password) => {

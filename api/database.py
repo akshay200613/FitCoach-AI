@@ -3,6 +3,7 @@ import ssl
 import uuid
 import json
 import sqlite3
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -140,9 +141,10 @@ def get_connection() -> DBConnectionWrapper:
             print(f"PostgreSQL connection error, falling back check: {e}")
             raise
 
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 10000;")
     try:
         conn.execute("PRAGMA journal_mode = WAL;")
     except Exception:
@@ -151,18 +153,23 @@ def get_connection() -> DBConnectionWrapper:
 
 
 _db_initialized = False
+_init_lock = threading.Lock()
 
 def init_db():
     global _db_initialized
     if _db_initialized:
         return
 
-    pg_url = get_postgres_url()
-    ts_type = "TIMESTAMP" if pg_url else "DATETIME"
-    conn = get_connection()
-    try:
-        with conn:
-            conn.executescript(f"""
+    with _init_lock:
+        if _db_initialized:
+            return
+
+        pg_url = get_postgres_url()
+        ts_type = "TIMESTAMP" if pg_url else "DATETIME"
+        conn = get_connection()
+        try:
+            with conn:
+                conn.executescript(f"""
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 email TEXT UNIQUE NOT NULL,
@@ -313,9 +320,9 @@ def init_db():
                         conn.execute("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'")
             except Exception:
                 pass
-        _db_initialized = True
-    finally:
-        conn.close()
+            _db_initialized = True
+        finally:
+            conn.close()
 
 
 def log_activity(
