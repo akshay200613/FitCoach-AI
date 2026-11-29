@@ -6,11 +6,38 @@ async function request(url, options = {}) {
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
   const res = await fetch(`${API_BASE}${url}`, { ...options, headers });
-  const data = await res.json();
-  
-  if (!res.ok) {
-    throw new Error(data.error || 'Request failed');
+
+  let data = null;
+  const contentType = res.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
   }
+
+  if (!res.ok) {
+    if (res.status === 401 && url !== '/auth/login' && url !== '/auth/register') {
+      localStorage.removeItem('fitcoach_token');
+      window.dispatchEvent(new CustomEvent('fitcoach:unauthorized'));
+    }
+
+    let message = 'Request failed';
+    if (data) {
+      if (typeof data.error === 'string' && data.error) {
+        message = data.error;
+      } else if (typeof data.detail === 'string' && data.detail) {
+        message = data.detail;
+      } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
+        message = data.detail[0].msg;
+      }
+    } else if (res.status >= 500) {
+      message = 'Server error. Please try again in a moment.';
+    }
+    throw new Error(message);
+  }
+
   return data;
 }
 

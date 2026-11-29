@@ -8,6 +8,14 @@ from ..ai_engine import chat_with_ai, generate_nutrition_plan
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
+DEFAULT_NUTRITION_NOTES = [
+    "These are general estimates. Individual needs vary based on metabolism and activity level.",
+    "Adjust portions based on how your body responds over 2-3 weeks.",
+    "Prioritize whole, minimally processed foods when possible.",
+    "Stay hydrated — drink water throughout the day.",
+    "This is general guidance, not a medical prescription.",
+]
+
 class ChatRequest(BaseModel):
     message: str
 
@@ -43,13 +51,13 @@ async def chat(body: ChatRequest, current_user: dict = Depends(get_current_user)
             "SELECT role, content FROM ai_conversations WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
             (user_id,),
         ).fetchall()
-        history = [dict(h) for h in reversed(history_rows)]
+        history = list(reversed(history_rows))
 
         context = {
-            "profile": dict(profile) if profile else None,
-            "health": dict(health) if health else None,
-            "goals": dict(goals) if goals else None,
-            "recentSessions": [dict(s) for s in recent_sessions],
+            "profile": profile,
+            "health": health,
+            "goals": goals,
+            "recentSessions": recent_sessions,
             "activePlan": active_plan,
         }
 
@@ -75,7 +83,7 @@ def get_ai_history(current_user: dict = Depends(get_current_user)):
             "SELECT id, role, content, created_at FROM ai_conversations WHERE user_id = ? ORDER BY created_at ASC LIMIT 100",
             (user_id,),
         ).fetchall()
-        return {"conversations": [dict(r) for r in rows]}
+        return {"conversations": rows}
     finally:
         conn.close()
 
@@ -138,16 +146,19 @@ def get_nutrition(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
     conn = get_connection()
     try:
-        row = conn.execute("SELECT * FROM nutrition_profiles WHERE user_id = ?", (user_id,)).fetchone()
-        if not row:
+        data = conn.execute("SELECT * FROM nutrition_profiles WHERE user_id = ?", (user_id,)).fetchone()
+        if not data:
             return {"nutrition": None}
 
-        data = dict(row)
+        meals = []
         if data.get("meal_plan"):
             try:
-                data["meal_plan"] = json.loads(data["meal_plan"])
+                meals = json.loads(data["meal_plan"])
             except Exception:
-                pass
+                meals = []
+        data["meal_plan"] = meals
+        data["meals"] = meals
+        data["notes"] = DEFAULT_NUTRITION_NOTES
         return {"nutrition": data}
     finally:
         conn.close()

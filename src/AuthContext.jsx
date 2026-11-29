@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { api } from './api';
 
 const AuthContext = createContext(null);
@@ -19,6 +19,14 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setUser(null);
+    };
+    window.addEventListener('fitcoach:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('fitcoach:unauthorized', handleUnauthorized);
+  }, []);
+
   const login = async (email, password) => {
     const data = await api.login({ email, password });
     localStorage.setItem('fitcoach_token', data.token);
@@ -33,16 +41,16 @@ export function AuthProvider({ children }) {
     return data.user;
   };
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem('fitcoach_token');
     setUser(null);
-  };
+  }, []);
 
-  const refreshUser = async () => {
+  const refreshUser = useCallback(async () => {
     const data = await api.getMe();
     setUser(data.user);
     return data.user;
-  };
+  }, []);
 
   return (
     <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>

@@ -6,11 +6,13 @@ from dotenv import load_dotenv
 # Load environment variables
 load_dotenv()
 
-from fastapi import FastAPI, APIRouter
+from fastapi import FastAPI, APIRouter, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 
+from .database import get_postgres_url
 from .routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes
 
 app = FastAPI(
@@ -28,6 +30,22 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"error": exc.detail, "detail": exc.detail},
+    )
+
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    msg = errors[0].get("msg", "Invalid request data") if errors else "Invalid request data"
+    return JSONResponse(
+        status_code=422,
+        content={"error": msg, "detail": errors},
+    )
+
 # API Router with /api prefix (matches frontend fetch calls)
 api_router = APIRouter(prefix="/api")
 
@@ -36,6 +54,7 @@ def api_health():
     return {
         "status": "OK",
         "framework": "FastAPI",
+        "database": "postgresql" if get_postgres_url() else "sqlite",
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
@@ -53,19 +72,19 @@ def health():
     return {
         "status": "OK",
         "framework": "FastAPI",
+        "database": "postgresql" if get_postgres_url() else "sqlite",
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
-# Local static serving for production build if client/dist exists
-client_dist = Path(__file__).resolve().parent.parent / "client" / "dist"
+# Local static serving for production build if dist exists
+client_dist = Path(__file__).resolve().parent.parent / "dist"
 if client_dist.exists() and (client_dist / "index.html").exists():
     app.mount("/assets", StaticFiles(directory=str(client_dist / "assets")), name="assets")
 
     @app.get("/{full_path:path}")
     def serve_spa(full_path: str):
-        # Do not catch /api calls
         if full_path.startswith("api"):
-            return None
+            return JSONResponse(status_code=404, content={"error": "Not found"})
         file_path = client_dist / full_path
         if file_path.is_file():
             return FileResponse(str(file_path))

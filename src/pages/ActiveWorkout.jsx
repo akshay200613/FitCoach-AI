@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Play,
@@ -82,6 +82,8 @@ function getDifficultyBadgeClass(difficulty) {
 
 export default function ActiveWorkout() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedDay = searchParams.get('day');
   const { user } = useAuth();
 
   const [loading, setLoading] = useState(true);
@@ -117,6 +119,8 @@ export default function ActiveWorkout() {
   const startTimeRef = useRef(null);
   const [todayName] = useState(() => DAYS_OF_WEEK[new Date().getDay()]);
 
+  const targetDayName = requestedDay || todayName;
+
   const loadActivePlan = useCallback(async () => {
     try {
       const data = await api.getActivePlan();
@@ -125,7 +129,7 @@ export default function ActiveWorkout() {
 
       if (activePlan && Array.isArray(activePlan.schedule)) {
         const matchedDay = activePlan.schedule.find(
-          (item) => (item.day || '').toLowerCase() === todayName.toLowerCase()
+          (item) => (item.day || '').toLowerCase() === targetDayName.toLowerCase()
         );
         setTodayWorkout(matchedDay || null);
       } else {
@@ -137,7 +141,7 @@ export default function ActiveWorkout() {
     } finally {
       setLoading(false);
     }
-  }, [todayName]);
+  }, [targetDayName]);
 
   const handleRetryLoad = () => {
     setLoading(true);
@@ -155,7 +159,7 @@ export default function ActiveWorkout() {
         setPlan(activePlan);
         if (activePlan && Array.isArray(activePlan.schedule)) {
           const matchedDay = activePlan.schedule.find(
-            (item) => (item.day || '').toLowerCase() === todayName.toLowerCase()
+            (item) => (item.day || '').toLowerCase() === targetDayName.toLowerCase()
           );
           setTodayWorkout(matchedDay || null);
         } else {
@@ -172,7 +176,7 @@ export default function ActiveWorkout() {
     return () => {
       active = false;
     };
-  }, [todayName]);
+  }, [targetDayName]);
 
   // Countdown interval during resting state
   useEffect(() => {
@@ -549,6 +553,10 @@ export default function ActiveWorkout() {
     );
   }
 
+  const trainingDays = Array.isArray(plan?.schedule)
+    ? plan.schedule.filter((d) => !d.isRestDay && Array.isArray(d.exercises) && d.exercises.length > 0)
+    : [];
+
   const isRestDay =
     !todayWorkout ||
     todayWorkout.isRestDay ||
@@ -603,6 +611,30 @@ export default function ActiveWorkout() {
                 </ul>
               </div>
             )}
+
+          {trainingDays.length > 0 && (
+            <div className="bg-gray-950/70 border border-gray-800 rounded-xl p-4 space-y-3">
+              <h3 className="text-xs font-semibold text-gray-400 uppercase tracking-wider">
+                Want to train anyway? Pick a session from your plan:
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {trainingDays.map((dayPlan) => (
+                  <button
+                    key={dayPlan.day}
+                    type="button"
+                    onClick={() => setTodayWorkout(dayPlan)}
+                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-lg bg-gray-900 hover:bg-gray-800 border border-gray-800 hover:border-emerald-500/40 text-left transition cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-emerald-400">{dayPlan.day}</p>
+                      <p className="text-xs text-gray-200 truncate">{dayPlan.focus}</p>
+                    </div>
+                    <Play className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button

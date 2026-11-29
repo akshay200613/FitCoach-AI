@@ -9,6 +9,7 @@ from ..auth import get_current_user
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
 class ProfileRequest(BaseModel):
+    full_name: str | None = None
     age: int | None = None
     gender: str | None = None
     height_cm: float | None = None
@@ -50,6 +51,11 @@ def save_profile(body: ProfileRequest, current_user: dict = Depends(get_current_
     try:
         existing = conn.execute("SELECT id FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
         with conn:
+            if body.full_name and body.full_name.strip():
+                conn.execute(
+                    "UPDATE users SET full_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (body.full_name.strip(), user_id),
+                )
             if existing:
                 conn.execute(
                     """UPDATE user_profiles 
@@ -152,8 +158,7 @@ def save_goals(body: GoalsRequest, current_user: dict = Depends(get_current_user
                     "INSERT INTO fitness_goals (id, user_id, primary_goal, secondary_goal, target_timeline) VALUES (?,?,?,?,?)",
                     (str(uuid.uuid4()), user_id, body.primary_goal, body.secondary_goal, body.target_timeline),
                 )
-            # Mark onboarding completed
-            conn.execute("UPDATE users SET onboarding_completed = 1 WHERE id = ?", (user_id,))
+            conn.execute("UPDATE users SET onboarding_completed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (user_id,))
         return {"message": "Goals saved"}
     finally:
         conn.close()
@@ -168,9 +173,9 @@ def get_onboarding_data(current_user: dict = Depends(get_current_user)):
         goals = conn.execute("SELECT * FROM fitness_goals WHERE user_id = ?", (user_id,)).fetchone()
 
         return {
-            "profile": dict(profile) if profile else None,
-            "health": dict(health) if health else None,
-            "goals": dict(goals) if goals else None,
+            "profile": profile,
+            "health": health,
+            "goals": goals,
         }
     finally:
         conn.close()
@@ -181,39 +186,49 @@ def update_profile(fields: dict[str, Any], current_user: dict = Depends(get_curr
     conn = get_connection()
     try:
         profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
-        if not profile:
-            raise HTTPException(status_code=404, detail="Profile not found")
+        with conn:
+            if "full_name" in fields and isinstance(fields["full_name"], str) and fields["full_name"].strip():
+                conn.execute(
+                    "UPDATE users SET full_name=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                    (fields["full_name"].strip(), user_id),
+                )
 
-        updates = []
-        values = []
+            if not profile:
+                conn.execute(
+                    "INSERT INTO user_profiles (id, user_id) VALUES (?, ?)",
+                    (str(uuid.uuid4()), user_id),
+                )
+                profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
 
-        allowed = [
-            'age', 'gender', 'height_cm', 'current_weight_kg', 'target_weight_kg',
-            'fitness_experience', 'exercise_duration', 'workout_location',
-            'workout_days_per_week', 'workout_duration'
-        ]
-        for key in allowed:
-            if key in fields:
-                updates.append(f"{key}=?")
-                values.append(fields[key])
+            updates = []
+            values = []
 
-        if 'available_equipment' in fields:
-            updates.append("available_equipment=?")
-            val = fields['available_equipment']
-            values.append(json.dumps(val) if not isinstance(val, str) else val)
+            allowed = [
+                'age', 'gender', 'height_cm', 'current_weight_kg', 'target_weight_kg',
+                'fitness_experience', 'exercise_duration', 'workout_location',
+                'workout_days_per_week', 'workout_duration'
+            ]
+            for key in allowed:
+                if key in fields:
+                    updates.append(f"{key}=?")
+                    values.append(fields[key])
 
-        h = fields.get("height_cm") or profile["height_cm"]
-        w = fields.get("current_weight_kg") or profile["current_weight_kg"]
-        if h and w and float(h) > 0:
-            h_m = float(h) / 100.0
-            bmi = round(float(w) / (h_m * h_m), 1)
-            updates.append("bmi=?")
-            values.append(bmi)
+            if 'available_equipment' in fields:
+                updates.append("available_equipment=?")
+                val = fields['available_equipment']
+                values.append(json.dumps(val) if not isinstance(val, str) else val)
 
-        if updates:
-            updates.append("updated_at=CURRENT_TIMESTAMP")
-            values.append(user_id)
-            with conn:
+            h = fields.get("height_cm") if "height_cm" in fields else profile["height_cm"]
+            w = fields.get("current_weight_kg") if "current_weight_kg" in fields else profile["current_weight_kg"]
+            if h and w and float(h) > 0:
+                h_m = float(h) / 100.0
+                bmi = round(float(w) / (h_m * h_m), 1)
+                updates.append("bmi=?")
+                values.append(bmi)
+
+            if updates:
+                updates.append("updated_at=CURRENT_TIMESTAMP")
+                values.append(user_id)
                 conn.execute(f"UPDATE user_profiles SET {', '.join(updates)} WHERE user_id=?", tuple(values))
 
         return {"message": "Profile updated"}

@@ -33,14 +33,22 @@ const EQUIPMENT_OPTIONS = [
 ];
 
 const EXPERIENCE_OPTIONS = ['Beginner', 'Intermediate', 'Advanced'];
-const LOCATION_OPTIONS = ['Gym', 'Home', 'Outdoors', 'Hybrid'];
+const LOCATION_OPTIONS = [
+  'Home (no equipment)',
+  'Home (basic equipment)',
+  'Fully equipped gym',
+  'Outdoors',
+  'Hybrid'
+];
 const GOAL_OPTIONS = [
-  'Weight Loss',
+  'Fat Loss',
   'Muscle Gain',
-  'Strength',
-  'Endurance',
+  'Body Recomposition',
+  'Six-Pack Abs',
+  'Strength Building',
   'General Fitness',
-  'Flexibility & Mobility'
+  'Weight Gain',
+  'Weight Maintenance'
 ];
 
 function parseEquipment(raw) {
@@ -132,6 +140,7 @@ export default function Profile() {
 
   const [editingPersonal, setEditingPersonal] = useState(false);
   const [personalForm, setPersonalForm] = useState({
+    full_name: '',
     age: '',
     height_cm: '',
     current_weight_kg: '',
@@ -185,12 +194,14 @@ export default function Profile() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const syncForms = useCallback((profileData, healthData, goalsData) => {
+  const syncForms = useCallback((profileData, healthData, goalsData, userObj) => {
     const p = profileData || {};
     const h = healthData || {};
     const g = goalsData || {};
+    const u = userObj || {};
 
     setPersonalForm({
+      full_name: u.full_name || '',
       age: p.age ?? '',
       height_cm: p.height_cm ?? '',
       current_weight_kg: p.current_weight_kg ?? '',
@@ -230,7 +241,7 @@ export default function Profile() {
       setProfile(resolvedProfile);
       setHealth(resolvedHealth);
       setGoals(resolvedGoals);
-      syncForms(resolvedProfile, resolvedHealth, resolvedGoals);
+      syncForms(resolvedProfile, resolvedHealth, resolvedGoals, resolvedUser);
     },
     [syncForms]
   );
@@ -291,7 +302,9 @@ export default function Profile() {
 
   const handleSavePersonal = async (e) => {
     e.preventDefault();
+    const trimmedName = personalForm.full_name.trim();
     const payload = {
+      ...(trimmedName ? { full_name: trimmedName } : {}),
       age: personalForm.age === '' ? null : Number(personalForm.age),
       height_cm: personalForm.height_cm === '' ? null : Number(personalForm.height_cm),
       current_weight_kg:
@@ -322,6 +335,9 @@ export default function Profile() {
         bmi: nextBmi ?? profile?.bmi ?? null
       };
       setProfile(updatedProfile);
+      if (trimmedName) {
+        setUserData((prev) => ({ ...(prev || {}), full_name: trimmedName }));
+      }
       setEditingPersonal(false);
       if (typeof refreshUser === 'function') {
         refreshUser().catch(() => {});
@@ -335,7 +351,7 @@ export default function Profile() {
   };
 
   const handleCancelPersonal = () => {
-    syncForms(profile, health, goals);
+    syncForms(profile, health, goals, userData || authUser);
     setEditingPersonal(false);
   };
 
@@ -713,6 +729,20 @@ export default function Profile() {
 
               {editingPersonal ? (
                 <form id="personal-info-form" onSubmit={handleSavePersonal} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-medium text-gray-400 mb-1.5">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={personalForm.full_name}
+                      onChange={(e) =>
+                        setPersonalForm((prev) => ({ ...prev, full_name: e.target.value }))
+                      }
+                      placeholder="Your full name"
+                      className="w-full px-3.5 py-2 rounded-lg bg-gray-950 border border-gray-700 focus:border-emerald-500 focus:outline-none text-sm text-white"
+                    />
+                  </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-medium text-gray-400 mb-1.5">
@@ -925,10 +955,16 @@ export default function Profile() {
                       >
                         <option value="">Select level</option>
                         {EXPERIENCE_OPTIONS.map((opt) => (
-                          <option key={opt} value={opt.toLowerCase()}>
+                          <option key={opt} value={opt}>
                             {opt}
                           </option>
                         ))}
+                        {fitnessForm.fitness_experience &&
+                          !EXPERIENCE_OPTIONS.includes(fitnessForm.fitness_experience) && (
+                            <option value={fitnessForm.fitness_experience}>
+                              {formatGoalLabel(fitnessForm.fitness_experience)}
+                            </option>
+                          )}
                       </select>
                     </div>
 
@@ -948,10 +984,16 @@ export default function Profile() {
                       >
                         <option value="">Select location</option>
                         {LOCATION_OPTIONS.map((opt) => (
-                          <option key={opt} value={opt.toLowerCase()}>
+                          <option key={opt} value={opt}>
                             {opt}
                           </option>
                         ))}
+                        {fitnessForm.workout_location &&
+                          !LOCATION_OPTIONS.includes(fitnessForm.workout_location) && (
+                            <option value={fitnessForm.workout_location}>
+                              {formatGoalLabel(fitnessForm.workout_location)}
+                            </option>
+                          )}
                       </select>
                     </div>
 
@@ -1315,14 +1357,12 @@ export default function Profile() {
                     >
                       <option value="">Select primary goal</option>
                       {GOAL_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt.toLowerCase().replace(/\s+/g, '_')}>
+                        <option key={opt} value={opt}>
                           {opt}
                         </option>
                       ))}
                       {goalsForm.primary_goal &&
-                        !GOAL_OPTIONS.some(
-                          (opt) => opt.toLowerCase().replace(/\s+/g, '_') === goalsForm.primary_goal
-                        ) && (
+                        !GOAL_OPTIONS.includes(goalsForm.primary_goal) && (
                           <option value={goalsForm.primary_goal}>
                             {formatGoalLabel(goalsForm.primary_goal)}
                           </option>

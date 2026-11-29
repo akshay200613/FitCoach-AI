@@ -1,22 +1,143 @@
 import os
+import ssl
 import sqlite3
+import urllib.parse
 from pathlib import Path
 
+def get_postgres_url() -> str | None:
+    return (
+        os.environ.get("DATABASE_URL")
+        or os.environ.get("POSTGRES_URL")
+        or os.environ.get("POSTGRES_PRISMA_URL")
+        or os.environ.get("POSTGRES_URL_NON_POOLING")
+    )
+
 def get_db_path() -> str:
-    # On Vercel / serverless environments, only /tmp is writable
+    # On Vercel / serverless environments without Postgres, only /tmp is writable
     if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
         return "/tmp/fitness.db"
-    
+
     explicit_path = os.environ.get("DATABASE_PATH")
     if explicit_path:
         return explicit_path
-        
+
     root_db = Path(__file__).resolve().parent.parent / "fitness.db"
     return str(root_db)
 
 DB_PATH = get_db_path()
 
-def get_connection() -> sqlite3.Connection:
+class DictCursorWrapper:
+    def __init__(self, cursor, is_postgres: bool = False):
+        self._cursor = cursor
+        self._is_postgres = is_postgres
+
+    def _to_dict(self, row):
+        if row is None:
+            return None
+        if not self._is_postgres:
+            return dict(row)
+        cols = [desc[0] for desc in self._cursor.description]
+        return dict(zip(cols, row))
+
+    def fetchone(self):
+        row = self._cursor.fetchone()
+        return self._to_dict(row)
+
+    def fetchall(self):
+        rows = self._cursor.fetchall()
+        if not self._is_postgres:
+            return [dict(r) for r in rows]
+        cols = [desc[0] for desc in self._cursor.description]
+        return [dict(zip(cols, r)) for r in rows]
+
+
+class DBConnectionWrapper:
+    def __init__(self, conn, is_postgres: bool = False):
+        self._conn = conn
+        self._is_postgres = is_postgres
+
+    def execute(self, sql: str, params: tuple = ()):
+        if self._is_postgres:
+            # Convert SQLite '?' placeholders to DB-API '%s'
+            pg_sql = sql.replace("?", "%s")
+            cur = self._conn.cursor()
+            cur.execute(pg_sql, params)
+            return DictCursorWrapper(cur, is_postgres=True)
+        else:
+            cur = self._conn.execute(sql, params)
+            return DictCursorWrapper(cur, is_postgres=False)
+
+    def executescript(self, script: str):
+        if self._is_postgres:
+            cur = self._conn.cursor()
+            for stmt in script.split(";"):
+                s = stmt.strip()
+                if s:
+                    cur.execute(s)
+        else:
+            self._conn.executescript(script)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            self.rollback()
+        else:
+            self.commit()
+
+
+def _connect_postgres(pg_url: str):
+    import pg8000.dbapi
+
+    parsed = urllib.parse.urlparse(pg_url)
+    user = urllib.parse.unquote(parsed.username or "")
+    password = urllib.parse.unquote(parsed.password or "")
+    host = parsed.hostname or "localhost"
+    port = parsed.port or 5432
+    database = (parsed.path or "/postgres").lstrip("/")
+    query = urllib.parse.parse_qs(parsed.query)
+    sslmode = (query.get("sslmode") or [""])[0].lower()
+
+    ssl_context = None
+    if sslmode in ("require", "verify-ca", "verify-full") or (
+        host not in ("localhost", "127.0.0.1") and sslmode != "disable"
+    ):
+        ssl_context = ssl.create_default_context()
+        if sslmode in ("require", ""):
+            ssl_context.check_hostname = False
+            ssl_context.verify_mode = ssl.CERT_NONE
+
+    conn = pg8000.dbapi.connect(
+        user=user,
+        password=password,
+        host=host,
+        port=port,
+        database=database,
+        ssl_context=ssl_context,
+        timeout=15,
+    )
+    return DBConnectionWrapper(conn, is_postgres=True)
+
+
+def get_connection() -> DBConnectionWrapper:
+    pg_url = get_postgres_url()
+    if pg_url:
+        try:
+            return _connect_postgres(pg_url)
+        except Exception as e:
+            print(f"PostgreSQL connection error, falling back check: {e}")
+            raise
+
     conn = sqlite3.connect(DB_PATH, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
@@ -24,139 +145,152 @@ def get_connection() -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode = WAL;")
     except Exception:
         pass
-    return conn
+    return DBConnectionWrapper(conn, is_postgres=False)
+
+
+_db_initialized = False
 
 def init_db():
+    global _db_initialized
+    if _db_initialized:
+        return
+
+    pg_url = get_postgres_url()
+    ts_type = "TIMESTAMP" if pg_url else "DATETIME"
     conn = get_connection()
-    with conn:
-        conn.executescript("""
-        CREATE TABLE IF NOT EXISTS users (
-            id TEXT PRIMARY KEY,
-            email TEXT UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            full_name TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            onboarding_completed INTEGER DEFAULT 0
-        );
+    try:
+        with conn:
+            conn.executescript(f"""
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                onboarding_completed INTEGER DEFAULT 0
+            );
 
-        CREATE TABLE IF NOT EXISTS user_profiles (
-            id TEXT PRIMARY KEY,
-            user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            age INTEGER,
-            gender TEXT,
-            height_cm REAL,
-            current_weight_kg REAL,
-            target_weight_kg REAL,
-            bmi REAL,
-            fitness_experience TEXT,
-            exercise_duration TEXT,
-            workout_location TEXT,
-            workout_days_per_week INTEGER,
-            workout_duration TEXT,
-            available_equipment TEXT DEFAULT '[]',
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS user_profiles (
+                id TEXT PRIMARY KEY,
+                user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                age INTEGER,
+                gender TEXT,
+                height_cm REAL,
+                current_weight_kg REAL,
+                target_weight_kg REAL,
+                bmi REAL,
+                fitness_experience TEXT,
+                exercise_duration TEXT,
+                workout_location TEXT,
+                workout_days_per_week INTEGER,
+                workout_duration TEXT,
+                available_equipment TEXT DEFAULT '[]',
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS health_profiles (
-            id TEXT PRIMARY KEY,
-            user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            medical_conditions TEXT DEFAULT '',
-            injuries TEXT DEFAULT '',
-            joint_pain TEXT DEFAULT '',
-            exercises_to_avoid TEXT DEFAULT '',
-            physically_active INTEGER DEFAULT 0,
-            additional_info TEXT DEFAULT '',
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS health_profiles (
+                id TEXT PRIMARY KEY,
+                user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                medical_conditions TEXT DEFAULT '',
+                injuries TEXT DEFAULT '',
+                joint_pain TEXT DEFAULT '',
+                exercises_to_avoid TEXT DEFAULT '',
+                physically_active INTEGER DEFAULT 0,
+                additional_info TEXT DEFAULT '',
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS fitness_goals (
-            id TEXT PRIMARY KEY,
-            user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            primary_goal TEXT NOT NULL,
-            secondary_goal TEXT,
-            target_timeline TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS fitness_goals (
+                id TEXT PRIMARY KEY,
+                user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                primary_goal TEXT NOT NULL,
+                secondary_goal TEXT,
+                target_timeline TEXT,
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS workout_plans (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            plan_name TEXT NOT NULL,
-            plan_data TEXT NOT NULL,
-            is_active INTEGER DEFAULT 1,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS workout_plans (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                plan_name TEXT NOT NULL,
+                plan_data TEXT NOT NULL,
+                is_active INTEGER DEFAULT 1,
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS workout_sessions (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            plan_id TEXT REFERENCES workout_plans(id),
-            day_name TEXT NOT NULL,
-            workout_name TEXT NOT NULL,
-            started_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            completed_at DATETIME,
-            total_duration_minutes INTEGER,
-            status TEXT DEFAULT 'in_progress'
-        );
+            CREATE TABLE IF NOT EXISTS workout_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                plan_id TEXT REFERENCES workout_plans(id) ON DELETE SET NULL,
+                day_name TEXT NOT NULL,
+                workout_name TEXT NOT NULL,
+                started_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                completed_at {ts_type},
+                total_duration_minutes INTEGER,
+                status TEXT DEFAULT 'in_progress'
+            );
 
-        CREATE TABLE IF NOT EXISTS completed_sets (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
-            exercise_name TEXT NOT NULL,
-            set_number INTEGER NOT NULL,
-            reps INTEGER,
-            weight_kg REAL,
-            completed INTEGER DEFAULT 1,
-            skipped INTEGER DEFAULT 0,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS completed_sets (
+                id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+                exercise_name TEXT NOT NULL,
+                set_number INTEGER NOT NULL,
+                reps INTEGER,
+                weight_kg REAL,
+                completed INTEGER DEFAULT 1,
+                skipped INTEGER DEFAULT 0,
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS progress_measurements (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            weight_kg REAL,
-            waist_cm REAL,
-            chest_cm REAL,
-            arm_cm REAL,
-            thigh_cm REAL,
-            hip_cm REAL,
-            notes TEXT,
-            measured_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS progress_measurements (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                weight_kg REAL,
+                waist_cm REAL,
+                chest_cm REAL,
+                arm_cm REAL,
+                thigh_cm REAL,
+                hip_cm REAL,
+                notes TEXT,
+                measured_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS nutrition_profiles (
-            id TEXT PRIMARY KEY,
-            user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            diet_preference TEXT DEFAULT 'non-vegetarian',
-            daily_calories REAL,
-            protein_g REAL,
-            carbs_g REAL,
-            fats_g REAL,
-            water_ml REAL,
-            meal_plan TEXT DEFAULT '[]',
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS nutrition_profiles (
+                id TEXT PRIMARY KEY,
+                user_id TEXT UNIQUE NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                diet_preference TEXT DEFAULT 'non-vegetarian',
+                daily_calories REAL,
+                protein_g REAL,
+                carbs_g REAL,
+                fats_g REAL,
+                water_ml REAL,
+                meal_plan TEXT DEFAULT '[]',
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP,
+                updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE TABLE IF NOT EXISTS ai_conversations (
-            id TEXT PRIMARY KEY,
-            user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-            role TEXT NOT NULL,
-            content TEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-        );
+            CREATE TABLE IF NOT EXISTS ai_conversations (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                created_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+            );
 
-        CREATE INDEX IF NOT EXISTS idx_sessions_user ON workout_sessions(user_id);
-        CREATE INDEX IF NOT EXISTS idx_sets_session ON completed_sets(session_id);
-        CREATE INDEX IF NOT EXISTS idx_progress_user ON progress_measurements(user_id);
-        CREATE INDEX IF NOT EXISTS idx_ai_conv_user ON ai_conversations(user_id);
-        """)
-    conn.close()
+            CREATE INDEX IF NOT EXISTS idx_sessions_user ON workout_sessions(user_id);
+            CREATE INDEX IF NOT EXISTS idx_sets_session ON completed_sets(session_id);
+            CREATE INDEX IF NOT EXISTS idx_progress_user ON progress_measurements(user_id);
+            CREATE INDEX IF NOT EXISTS idx_ai_conv_user ON ai_conversations(user_id);
+            """)
+        _db_initialized = True
+    finally:
+        conn.close()
+
 
 # Auto-initialize on import
 init_db()

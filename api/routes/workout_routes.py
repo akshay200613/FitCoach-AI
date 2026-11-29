@@ -26,6 +26,21 @@ class CompleteSessionRequest(BaseModel):
     session_id: str
     total_duration_minutes: int | None = 0
 
+def _parse_date(val) -> datetime.date | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime.datetime):
+        return val.date()
+    if isinstance(val, datetime.date):
+        return val
+    text = str(val).strip()
+    if not text:
+        return None
+    try:
+        return datetime.date.fromisoformat(text[:10])
+    except Exception:
+        return None
+
 @router.post("/generate")
 async def generate_plan(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
@@ -115,7 +130,7 @@ def get_plan_history(current_user: dict = Depends(get_current_user)):
             "SELECT id, plan_name, is_active, created_at FROM workout_plans WHERE user_id = ? ORDER BY created_at DESC",
             (user_id,),
         ).fetchall()
-        return {"plans": [dict(p) for p in plans]}
+        return {"plans": plans}
     finally:
         conn.close()
 
@@ -173,16 +188,22 @@ def get_sessions(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
     conn = get_connection()
     try:
-        rows = conn.execute(
-            """SELECT ws.*, COUNT(cs.id) as total_sets_completed 
-               FROM workout_sessions ws 
-               LEFT JOIN completed_sets cs ON ws.id = cs.session_id AND cs.completed = 1 
-               WHERE ws.user_id = ? 
-               GROUP BY ws.id 
-               ORDER BY ws.started_at DESC""",
+        sessions = conn.execute(
+            "SELECT * FROM workout_sessions WHERE user_id = ? ORDER BY started_at DESC",
             (user_id,),
         ).fetchall()
-        return {"sessions": [dict(r) for r in rows]}
+        sets_counts = conn.execute(
+            """SELECT cs.session_id, COUNT(*) as cnt 
+               FROM completed_sets cs 
+               JOIN workout_sessions ws ON cs.session_id = ws.id 
+               WHERE ws.user_id = ? AND cs.completed = 1 
+               GROUP BY cs.session_id""",
+            (user_id,),
+        ).fetchall()
+        count_map = {r["session_id"]: r["cnt"] for r in sets_counts}
+        for s in sessions:
+            s["total_sets_completed"] = count_map.get(s["id"], 0)
+        return {"sessions": sessions}
     finally:
         conn.close()
 
@@ -203,7 +224,7 @@ def get_session_detail(session_id: str, current_user: dict = Depends(get_current
             (session_id,),
         ).fetchall()
 
-        return {"session": dict(session), "sets": [dict(s) for s in sets]}
+        return {"session": session, "sets": sets}
     finally:
         conn.close()
 
@@ -212,16 +233,30 @@ def get_workout_stats(current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
     conn = get_connection()
     try:
-        total = conn.execute(
-            "SELECT COUNT(*) as count FROM workout_sessions WHERE user_id = ? AND status = 'completed'",
+        completed_sessions = conn.execute(
+            "SELECT started_at FROM workout_sessions WHERE user_id = ? AND status = 'completed' ORDER BY started_at DESC",
             (user_id,),
-        ).fetchone()["count"]
+        ).fetchall()
 
-        this_week = conn.execute(
-            """SELECT COUNT(*) as count FROM workout_sessions 
-               WHERE user_id = ? AND status = 'completed' AND started_at >= date('now', '-7 days')""",
-            (user_id,),
-        ).fetchone()["count"]
+        total = len(completed_sessions)
+        today = datetime.date.today()
+        week_cutoff = today - datetime.timedelta(days=7)
+
+        unique_dates = []
+        seen_dates = set()
+        this_week = 0
+
+        for row in completed_sessions:
+            d = _parse_date(row.get("started_at"))
+            if d is None:
+                continue
+            if d >= week_cutoff:
+                this_week += 1
+            if d not in seen_dates:
+                seen_dates.add(d)
+                unique_dates.append(d)
+
+        unique_dates.sort(reverse=True)
 
         recent = conn.execute(
             "SELECT * FROM workout_sessions WHERE user_id = ? ORDER BY started_at DESC LIMIT 1",
@@ -235,46 +270,24 @@ def get_workout_stats(current_user: dict = Depends(get_current_user)):
             (user_id,),
         ).fetchone()["count"]
 
-        # Calculate consecutive days streak
-        sessions = conn.execute(
-            """SELECT DISTINCT date(started_at) as session_date 
-               FROM workout_sessions 
-               WHERE user_id = ? AND status = 'completed' 
-               ORDER BY session_date DESC""",
-            (user_id,),
-        ).fetchall()
-
         streak = 0
-        if sessions:
-            today = datetime.date.today()
-            dates = []
-            for s in sessions:
-                try:
-                    d = datetime.date.fromisoformat(s["session_date"].split()[0])
-                    dates.append(d)
-                except Exception:
-                    pass
-
-            if dates:
-                first_date = dates[0]
-                diff = (today - first_date).days
-                if diff <= 1:
-                    streak = 1
-                    current_chk = first_date
-                    for next_date in dates[1:]:
-                        if (current_chk - next_date).days == 1:
-                            streak += 1
-                            current_chk = next_date
-                        elif current_chk == next_date:
-                            continue
-                        else:
-                            break
+        if unique_dates:
+            first_date = unique_dates[0]
+            if (today - first_date).days <= 1:
+                streak = 1
+                current_chk = first_date
+                for next_date in unique_dates[1:]:
+                    if (current_chk - next_date).days == 1:
+                        streak += 1
+                        current_chk = next_date
+                    else:
+                        break
 
         return {
             "total_workouts": total,
             "this_week": this_week,
             "streak": streak,
-            "recent_session": dict(recent) if recent else None,
+            "recent_session": recent,
             "total_sets": total_sets,
         }
     finally:

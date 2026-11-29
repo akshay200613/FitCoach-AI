@@ -1,5 +1,7 @@
 import uuid
-from fastapi import APIRouter, HTTPException, Depends
+import datetime
+from collections import Counter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from ..database import get_connection
 from ..auth import get_current_user
@@ -14,6 +16,21 @@ class MeasurementRequest(BaseModel):
     thigh_cm: float | None = None
     hip_cm: float | None = None
     notes: str | None = ""
+
+def _parse_date(val) -> datetime.date | None:
+    if val is None:
+        return None
+    if isinstance(val, datetime.datetime):
+        return val.date()
+    if isinstance(val, datetime.date):
+        return val
+    text = str(val).strip()
+    if not text:
+        return None
+    try:
+        return datetime.date.fromisoformat(text[:10])
+    except Exception:
+        return None
 
 @router.post("")
 def add_measurement(body: MeasurementRequest, current_user: dict = Depends(get_current_user)):
@@ -52,7 +69,7 @@ def get_measurements(current_user: dict = Depends(get_current_user)):
             "SELECT * FROM progress_measurements WHERE user_id = ? ORDER BY measured_at ASC",
             (user_id,),
         ).fetchall()
-        return {"measurements": [dict(r) for r in rows]}
+        return {"measurements": rows}
     finally:
         conn.close()
 
@@ -65,32 +82,36 @@ def get_progress_summary(current_user: dict = Depends(get_current_user)):
         first = conn.execute("SELECT * FROM progress_measurements WHERE user_id = ? ORDER BY measured_at ASC LIMIT 1", (user_id,)).fetchone()
         latest = conn.execute("SELECT * FROM progress_measurements WHERE user_id = ? ORDER BY measured_at DESC LIMIT 1", (user_id,)).fetchone()
 
-        this_month = conn.execute(
-            """SELECT COUNT(*) as count FROM workout_sessions 
-               WHERE user_id = ? AND status = 'completed' AND started_at >= date('now', '-30 days')""",
-            (user_id,),
-        ).fetchone()["count"]
-
-        total = conn.execute(
-            "SELECT COUNT(*) as count FROM workout_sessions WHERE user_id = ? AND status = 'completed'",
-            (user_id,),
-        ).fetchone()["count"]
-
-        weekly = conn.execute(
-            """SELECT date(started_at) as day, COUNT(*) as workouts 
-               FROM workout_sessions 
-               WHERE user_id = ? AND status = 'completed' AND started_at >= date('now', '-28 days')
-               GROUP BY date(started_at) ORDER BY day""",
+        completed = conn.execute(
+            "SELECT started_at FROM workout_sessions WHERE user_id = ? AND status = 'completed' ORDER BY started_at ASC",
             (user_id,),
         ).fetchall()
 
+        today = datetime.date.today()
+        month_cutoff = today - datetime.timedelta(days=30)
+        four_weeks_cutoff = today - datetime.timedelta(days=28)
+
+        this_month = 0
+        daily_counts = Counter()
+
+        for row in completed:
+            d = _parse_date(row.get("started_at"))
+            if d is None:
+                continue
+            if d >= month_cutoff:
+                this_month += 1
+            if d >= four_weeks_cutoff:
+                daily_counts[d.isoformat()] += 1
+
+        weekly = [{"day": day, "workouts": count} for day, count in sorted(daily_counts.items())]
+
         return {
-            "profile": dict(profile) if profile else None,
-            "initial": dict(first) if first else None,
-            "current": dict(latest) if latest else None,
+            "profile": profile,
+            "initial": first,
+            "current": latest,
             "workouts_this_month": this_month,
-            "total_workouts": total,
-            "weekly_completion": [dict(w) for w in weekly],
+            "total_workouts": len(completed),
+            "weekly_completion": weekly,
         }
     finally:
         conn.close()
