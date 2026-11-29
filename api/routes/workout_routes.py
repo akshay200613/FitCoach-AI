@@ -3,9 +3,9 @@ import json
 import datetime
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import get_current_user
-from ..ai_engine import generate_workout_plan
+from database import get_connection, log_activity
+from auth import get_current_user
+from ai_engine import generate_workout_plan
 
 router = APIRouter(prefix="/workout", tags=["workout"])
 

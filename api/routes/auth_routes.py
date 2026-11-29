@@ -1,8 +1,8 @@
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, status
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import hash_password, verify_password, create_access_token, get_current_user, is_user_admin, get_admin_emails
+from database import get_connection, log_activity
+from auth import hash_password, verify_password, create_access_token, get_current_user, is_user_admin, get_admin_emails
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 

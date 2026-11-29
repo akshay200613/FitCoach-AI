@@ -1,7 +1,13 @@
 import os
+import sys
 import datetime
 from pathlib import Path
 from dotenv import load_dotenv
+
+# Ensure api/ directory is on sys.path for both Vercel (/var/task/index.py) and local (uvicorn api.index:app)
+_API_DIR = str(Path(__file__).resolve().parent)
+if _API_DIR not in sys.path:
+    sys.path.insert(0, _API_DIR)
 
 # Load environment variables
 load_dotenv()
@@ -12,8 +18,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 
-from .database import get_postgres_url
-from .routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes, admin_routes
+from database import get_postgres_url
+from routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes, admin_routes
 
 app = FastAPI(
     title="FitCoach AI API",

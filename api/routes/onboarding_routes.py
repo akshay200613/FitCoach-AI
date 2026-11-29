@@ -3,8 +3,8 @@ import json
 from typing import Any
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import get_current_user
+from database import get_connection, log_activity
+from auth import get_current_user
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 

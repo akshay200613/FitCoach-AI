@@ -2,9 +2,9 @@ import uuid
 import json
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import get_current_user
-from ..ai_engine import chat_with_ai, generate_nutrition_plan
+from database import get_connection, log_activity
+from auth import get_current_user
+from ai_engine import chat_with_ai, generate_nutrition_plan
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 

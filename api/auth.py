@@ -4,7 +4,7 @@ import bcrypt
 import jwt
 from fastapi import HTTPException, Security, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from .database import get_connection
+from database import get_connection
 
 JWT_SECRET = os.environ.get("JWT_SECRET", "228140238f218d0dcc7df396e944a63223feceaf4afe9519d10cad343b13fcb6")
 security = HTTPBearer(auto_error=False)

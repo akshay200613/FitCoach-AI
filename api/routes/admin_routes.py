@@ -1,7 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import require_admin
+from database import get_connection, log_activity
+from auth import require_admin
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 

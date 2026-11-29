@@ -3,8 +3,8 @@ import datetime
 from collections import Counter
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
-from ..database import get_connection, log_activity
-from ..auth import get_current_user
+from database import get_connection, log_activity
+from auth import get_current_user
 
 router = APIRouter(prefix="/progress", tags=["progress"])
 

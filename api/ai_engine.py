@@ -3,7 +3,7 @@ import json
 import math
 import datetime
 import httpx
-from .exercise_videos import get_exercise_video
+from exercise_videos import get_exercise_video
 
 # AI Engine - Works with Gemini API or provides intelligent deterministic fallback
 async def call_gemini_api(prompt: str, json_mode: bool = False) -> str | None:
