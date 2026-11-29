@@ -8,12 +8,18 @@ import urllib.parse
 from pathlib import Path
 
 def get_postgres_url() -> str | None:
-    return (
-        os.environ.get("DATABASE_URL")
-        or os.environ.get("POSTGRES_URL")
-        or os.environ.get("POSTGRES_PRISMA_URL")
-        or os.environ.get("POSTGRES_URL_NON_POOLING")
-    )
+    for key in (
+        "DATABASE_URL",
+        "POSTGRES_URL",
+        "POSTGRES_PRISMA_URL",
+        "POSTGRES_URL_NON_POOLING",
+        "POSTGRES_DATABASE_URL",
+        "SUPABASE_DB_URL",
+    ):
+        val = (os.environ.get(key) or "").strip().strip('"').strip("'")
+        if val.startswith("postgres://") or val.startswith("postgresql://"):
+            return val
+    return None
 
 def get_db_path() -> str:
     # On Vercel / serverless environments without Postgres, only /tmp is writable
@@ -154,9 +160,13 @@ def get_connection() -> DBConnectionWrapper:
 
 _db_initialized = False
 _init_lock = threading.Lock()
+_last_db_error: str | None = None
 
-def init_db():
-    global _db_initialized
+def get_last_db_error() -> str | None:
+    return _last_db_error
+
+def init_db(raise_on_error: bool = False):
+    global _db_initialized, _last_db_error
     if _db_initialized:
         return
 
@@ -166,8 +176,9 @@ def init_db():
 
         pg_url = get_postgres_url()
         ts_type = "TIMESTAMP" if pg_url else "DATETIME"
-        conn = get_connection()
+        conn = None
         try:
+            conn = get_connection()
             with conn:
                 conn.executescript(f"""
             CREATE TABLE IF NOT EXISTS users (
@@ -321,8 +332,18 @@ def init_db():
             except Exception:
                 pass
             _db_initialized = True
+            _last_db_error = None
+        except Exception as e:
+            _last_db_error = f"{type(e).__name__}: {e}"
+            print(f"Database init error: {_last_db_error}")
+            if raise_on_error:
+                raise
         finally:
-            conn.close()
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def log_activity(
@@ -365,5 +386,5 @@ def log_activity(
         print(f"Activity log error: {e}")
 
 
-# Auto-initialize on import
-init_db()
+# Attempt initialization on import without crashing serverless startup
+init_db(raise_on_error=False)

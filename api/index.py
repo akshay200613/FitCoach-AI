@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.exceptions import RequestValidationError
 
-from database import get_postgres_url
+from database import get_postgres_url, init_db, get_last_db_error
 from routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes, admin_routes
 
 app = FastAPI(
@@ -57,10 +57,14 @@ api_router = APIRouter(prefix="/api")
 
 @api_router.get("/health")
 def api_health():
+    init_db(raise_on_error=False)
+    err = get_last_db_error()
     return {
-        "status": "OK",
+        "status": "OK" if not err else "DEGRADED",
         "framework": "FastAPI",
         "database": "postgresql" if get_postgres_url() else "sqlite",
+        "db_connected": err is None,
+        "db_error": err,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
