@@ -1,3 +1,4 @@
+from __future__ import annotations
 import os
 import ssl
 import uuid
@@ -45,6 +46,8 @@ class DictCursorWrapper:
             return None
         if not self._is_postgres:
             return dict(row)
+        if not self._cursor.description:
+            return {}
         cols = [desc[0] for desc in self._cursor.description]
         return dict(zip(cols, row))
 
@@ -56,6 +59,8 @@ class DictCursorWrapper:
         rows = self._cursor.fetchall()
         if not self._is_postgres:
             return [dict(r) for r in rows]
+        if not self._cursor.description:
+            return []
         cols = [desc[0] for desc in self._cursor.description]
         return [dict(zip(cols, r)) for r in rows]
 
@@ -144,8 +149,14 @@ def get_connection() -> DBConnectionWrapper:
         try:
             return _connect_postgres(pg_url)
         except Exception as e:
-            print(f"PostgreSQL connection error, falling back check: {e}")
-            raise
+            # Retry once after a brief pause in case of a busy pooler
+            import time
+            time.sleep(0.3)
+            try:
+                return _connect_postgres(pg_url)
+            except Exception as e2:
+                print(f"PostgreSQL connection error: {e2}")
+                raise
 
     conn = sqlite3.connect(DB_PATH, timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row

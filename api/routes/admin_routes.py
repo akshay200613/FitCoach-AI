@@ -1,3 +1,4 @@
+from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 from database import get_connection, log_activity
@@ -29,67 +30,106 @@ def admin_login(body: AdminLoginRequest):
     env_admin_password = get_admin_password()
 
     # 1. Check dedicated ADMIN_EMAILS + ADMIN_PASSWORD from environment
-    if clean_email in env_admin_emails and env_admin_password and body.password == env_admin_password:
-        token = create_access_token(f"admin:{clean_email}", clean_email, is_admin_portal=True)
-        log_activity(None, "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", clean_email, "Administrator")
-        return {
-            "token": token,
-            "admin": {
-                "id": f"admin:{clean_email}",
-                "email": clean_email,
-                "full_name": "Administrator",
-                "role": "admin",
-                "is_admin": True,
-            },
-        }
+    if clean_email in env_admin_emails and env_admin_password:
+        if body.password == env_admin_password:
+            token = create_access_token(f"admin:{clean_email}", clean_email, is_admin_portal=True)
+            log_activity(None, "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", clean_email, "Administrator")
+            return {
+                "token": token,
+                "admin": {
+                    "id": f"admin:{clean_email}",
+                    "email": clean_email,
+                    "full_name": "Administrator",
+                    "role": "admin",
+                    "is_admin": True,
+                },
+            }
 
     # 2. Otherwise check registered user account with admin privileges
-    conn = get_connection()
+    conn = None
     try:
+        conn = get_connection()
         user = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
-        if not user or not verify_password(body.password, user["password"]):
-            raise HTTPException(status_code=401, detail="Invalid admin credentials")
+        if user and verify_password(body.password, user["password"]):
+            user_dict = dict(user)
+            if not is_user_admin(user_dict):
+                raise HTTPException(status_code=403, detail="This account does not have admin privileges")
 
-        user_dict = dict(user)
-        if not is_user_admin(user_dict):
-            raise HTTPException(status_code=403, detail="This account does not have admin privileges")
-
-        token = create_access_token(user["id"], user["email"], is_admin_portal=True)
-        log_activity(user["id"], "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", user["email"], user["full_name"])
-        return {
-            "token": token,
-            "admin": {
-                "id": user["id"],
-                "email": user["email"],
-                "full_name": user["full_name"],
-                "role": "admin",
-                "is_admin": True,
-            },
-        }
+            token = create_access_token(user["id"], user["email"], is_admin_portal=True)
+            log_activity(user["id"], "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", user["email"], user["full_name"])
+            return {
+                "token": token,
+                "admin": {
+                    "id": user["id"],
+                    "email": user["email"],
+                    "full_name": user["full_name"],
+                    "role": "admin",
+                    "is_admin": True,
+                },
+            }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"Admin login DB lookup error: {exc}")
+        if clean_email in env_admin_emails and not env_admin_password:
+            raise HTTPException(
+                status_code=400,
+                detail="ADMIN_PASSWORD is not configured in Vercel environment variables. Please add ADMIN_PASSWORD in your Vercel Project Settings.",
+            )
+        raise HTTPException(
+            status_code=503,
+            detail=f"Database connection error: {str(exc)}",
+        )
     finally:
-        conn.close()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    if clean_email in env_admin_emails and not env_admin_password:
+        raise HTTPException(
+            status_code=400,
+            detail="ADMIN_PASSWORD is not configured in Vercel environment variables. Please set ADMIN_PASSWORD in your Vercel Project Settings.",
+        )
+
+    raise HTTPException(status_code=401, detail="Invalid admin credentials")
+
 
 @router.get("/me")
 def get_admin_me(admin_user: dict = Depends(require_admin)):
     return {"admin": admin_user}
 
+
 @router.get("/overview")
 def get_admin_overview(admin_user: dict = Depends(require_admin)):
     conn = get_connection()
     try:
-        total_users = conn.execute("SELECT COUNT(*) as cnt FROM users").fetchone()["cnt"]
-        onboarded_users = conn.execute("SELECT COUNT(*) as cnt FROM users WHERE onboarding_completed = 1").fetchone()["cnt"]
-        total_plans = conn.execute("SELECT COUNT(*) as cnt FROM workout_plans").fetchone()["cnt"]
-        total_sessions = conn.execute("SELECT COUNT(*) as cnt FROM workout_sessions").fetchone()["cnt"]
-        completed_sessions = conn.execute("SELECT COUNT(*) as cnt FROM workout_sessions WHERE status = 'completed'").fetchone()["cnt"]
-        total_sets = conn.execute("SELECT COUNT(*) as cnt FROM completed_sets WHERE completed = 1").fetchone()["cnt"]
-        total_measurements = conn.execute("SELECT COUNT(*) as cnt FROM progress_measurements").fetchone()["cnt"]
-        total_ai_messages = conn.execute("SELECT COUNT(*) as cnt FROM ai_conversations WHERE role = 'user'").fetchone()["cnt"]
-        total_actions = conn.execute("SELECT COUNT(*) as cnt FROM activity_logs").fetchone()["cnt"]
+        def safe_count(query: str, default: int = 0) -> int:
+            try:
+                row = conn.execute(query).fetchone()
+                return int(row["cnt"]) if row and "cnt" in row else default
+            except Exception as e:
+                print(f"safe_count query error: {e}")
+                return default
 
-        cat_rows = conn.execute(
-            "SELECT category, COUNT(*) as count FROM activity_logs GROUP BY category ORDER BY count DESC"
-        ).fetchall()
+        total_users = safe_count("SELECT COUNT(*) as cnt FROM users")
+        onboarded_users = safe_count("SELECT COUNT(*) as cnt FROM users WHERE onboarding_completed = 1")
+        total_plans = safe_count("SELECT COUNT(*) as cnt FROM workout_plans")
+        total_sessions = safe_count("SELECT COUNT(*) as cnt FROM workout_sessions")
+        completed_sessions = safe_count("SELECT COUNT(*) as cnt FROM workout_sessions WHERE status = 'completed'")
+        total_sets = safe_count("SELECT COUNT(*) as cnt FROM completed_sets WHERE completed = 1")
+        total_measurements = safe_count("SELECT COUNT(*) as cnt FROM progress_measurements")
+        total_ai_messages = safe_count("SELECT COUNT(*) as cnt FROM ai_conversations WHERE role = 'user'")
+        total_actions = safe_count("SELECT COUNT(*) as cnt FROM activity_logs")
+
+        cat_rows = []
+        try:
+            cat_rows = conn.execute(
+                "SELECT category, COUNT(*) as count FROM activity_logs GROUP BY category ORDER BY count DESC"
+            ).fetchall()
+        except Exception as e:
+            print(f"Activity logs categories count error: {e}")
 
         return {
             "stats": {
@@ -108,30 +148,43 @@ def get_admin_overview(admin_user: dict = Depends(require_admin)):
     finally:
         conn.close()
 
+
 @router.get("/actions")
 def get_admin_actions(
-    category: str | None = Query(default=None),
-    user_id: str | None = Query(default=None),
-    search: str | None = Query(default=None),
-    limit: int = Query(default=100, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    category: str | None = None,
+    user_id: str | None = None,
+    search: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
     admin_user: dict = Depends(require_admin),
 ):
+    cat_val = category if isinstance(category, str) else None
+    uid_val = user_id if isinstance(user_id, str) else None
+    search_val = search if isinstance(search, str) else None
+    try:
+        limit_val = max(1, min(int(limit), 500))
+    except (ValueError, TypeError):
+        limit_val = 100
+    try:
+        offset_val = max(0, int(offset))
+    except (ValueError, TypeError):
+        offset_val = 0
+
     conn = get_connection()
     try:
         conditions = []
         params = []
 
-        if category and category.lower() != "all":
+        if cat_val and cat_val.lower() != "all":
             conditions.append("category = ?")
-            params.append(category.lower())
+            params.append(cat_val.lower())
 
-        if user_id:
+        if uid_val and uid_val.strip():
             conditions.append("user_id = ?")
-            params.append(user_id)
+            params.append(uid_val.strip())
 
-        if search and search.strip():
-            term = f"%{search.strip().lower()}%"
+        if search_val and search_val.strip():
+            term = f"%{search_val.strip().lower()}%"
             conditions.append(
                 "(LOWER(user_email) LIKE ? OR LOWER(user_name) LIKE ? OR LOWER(action) LIKE ? OR LOWER(details) LIKE ?)"
             )
@@ -139,53 +192,72 @@ def get_admin_actions(
 
         where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
-        total = conn.execute(
+        total_row = conn.execute(
             f"SELECT COUNT(*) as cnt FROM activity_logs {where_clause}",
             tuple(params),
-        ).fetchone()["cnt"]
+        ).fetchone()
+        total = int(total_row["cnt"]) if total_row and "cnt" in total_row else 0
 
         rows = conn.execute(
             f"""SELECT id, user_id, user_email, user_name, action, category, details, created_at
                 FROM activity_logs {where_clause}
                 ORDER BY created_at DESC
                 LIMIT ? OFFSET ?""",
-            tuple(params + [limit, offset]),
+            tuple(params + [limit_val, offset_val]),
         ).fetchall()
 
         return {
-            "actions": rows,
+            "actions": [dict(r) for r in rows],
             "total": total,
-            "limit": limit,
-            "offset": offset,
+            "limit": limit_val,
+            "offset": offset_val,
         }
     finally:
         conn.close()
+
 
 @router.get("/users")
 def get_admin_users(admin_user: dict = Depends(require_admin)):
     conn = get_connection()
     try:
-        users = conn.execute(
+        raw_users = conn.execute(
             "SELECT id, email, full_name, role, onboarding_completed, created_at, updated_at FROM users ORDER BY created_at DESC"
         ).fetchall()
+        users = [dict(u) for u in raw_users]
 
-        sessions = conn.execute(
-            "SELECT user_id, COUNT(*) as cnt FROM workout_sessions WHERE status = 'completed' GROUP BY user_id"
-        ).fetchall()
-        session_map = {r["user_id"]: r["cnt"] for r in sessions}
+        session_map = {}
+        try:
+            sessions = conn.execute(
+                "SELECT user_id, COUNT(*) as cnt FROM workout_sessions WHERE status = 'completed' GROUP BY user_id"
+            ).fetchall()
+            session_map = {r["user_id"]: r["cnt"] for r in sessions}
+        except Exception:
+            pass
 
-        plans = conn.execute(
-            "SELECT user_id, COUNT(*) as cnt FROM workout_plans GROUP BY user_id"
-        ).fetchall()
-        plan_map = {r["user_id"]: r["cnt"] for r in plans}
+        plan_map = {}
+        try:
+            plans = conn.execute(
+                "SELECT user_id, COUNT(*) as cnt FROM workout_plans GROUP BY user_id"
+            ).fetchall()
+            plan_map = {r["user_id"]: r["cnt"] for r in plans}
+        except Exception:
+            pass
 
-        actions = conn.execute(
-            "SELECT user_id, COUNT(*) as cnt, MAX(created_at) as last_action_at FROM activity_logs WHERE user_id IS NOT NULL GROUP BY user_id"
-        ).fetchall()
-        action_map = {r["user_id"]: r for r in actions}
+        action_map = {}
+        try:
+            actions = conn.execute(
+                "SELECT user_id, COUNT(*) as cnt, MAX(created_at) as last_action_at FROM activity_logs WHERE user_id IS NOT NULL GROUP BY user_id"
+            ).fetchall()
+            action_map = {r["user_id"]: r for r in actions}
+        except Exception:
+            pass
 
-        goals = conn.execute("SELECT user_id, primary_goal FROM fitness_goals").fetchall()
-        goal_map = {r["user_id"]: r["primary_goal"] for r in goals}
+        goal_map = {}
+        try:
+            goals = conn.execute("SELECT user_id, primary_goal FROM fitness_goals").fetchall()
+            goal_map = {r["user_id"]: r["primary_goal"] for r in goals}
+        except Exception:
+            pass
 
         for u in users:
             uid = u["id"]

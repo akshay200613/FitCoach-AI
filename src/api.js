@@ -15,6 +15,15 @@ async function request(url, options = {}, tokenKey = 'fitcoach_token') {
     } catch {
       data = null;
     }
+  } else {
+    try {
+      const text = await res.text();
+      if (text && text.trim().length > 0 && text.trim().length < 300) {
+        data = { error: text.trim() };
+      }
+    } catch {
+      data = null;
+    }
   }
 
   if (!res.ok) {

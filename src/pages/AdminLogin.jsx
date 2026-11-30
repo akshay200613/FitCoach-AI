@@ -145,7 +145,17 @@ export default function AdminLogin() {
             </button>
           </form>
 
-          <div className="mt-6 pt-5 border-t border-gray-800 text-center text-xs text-gray-500">
+          <div className="mt-5 p-3 rounded-xl bg-gray-950/60 border border-gray-800/80 text-xs text-gray-400 space-y-1">
+            <p className="font-medium text-gray-300">How to sign in:</p>
+            <p>
+              1. Enter the admin email and password configured in your Vercel Project Settings (<code className="text-emerald-400">ADMIN_PASSWORD</code>).
+            </p>
+            <p>
+              2. Or sign in with any registered customer account that has administrator rights.
+            </p>
+          </div>
+
+          <div className="mt-5 pt-5 border-t border-gray-800 text-center text-xs text-gray-500">
             Looking for the member app?{' '}
             <Link to="/login" className="text-emerald-400 hover:text-emerald-300 font-medium">
               Go to Customer Portal

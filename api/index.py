@@ -52,6 +52,16 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
         content={"error": msg, "detail": errors},
     )
 
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    import traceback
+    traceback.print_exc()
+    err_str = str(exc) or "Internal server error"
+    return JSONResponse(
+        status_code=500,
+        content={"error": err_str, "detail": err_str},
+    )
+
 # API Router with /api prefix (matches frontend fetch calls)
 api_router = APIRouter(prefix="/api")
 
