@@ -1,12 +1,77 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel
 from database import get_connection, log_activity
-from auth import require_admin
+from auth import (
+    require_admin,
+    verify_password,
+    create_access_token,
+    is_user_admin,
+    get_admin_emails,
+    get_admin_password,
+)
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
+class AdminLoginRequest(BaseModel):
+    email: str
+    password: str
+
 class UpdateRoleRequest(BaseModel):
     role: str
+
+@router.post("/login")
+def admin_login(body: AdminLoginRequest):
+    clean_email = body.email.lower().strip()
+    if not clean_email or not body.password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+
+    env_admin_emails = get_admin_emails()
+    env_admin_password = get_admin_password()
+
+    # 1. Check dedicated ADMIN_EMAILS + ADMIN_PASSWORD from environment
+    if clean_email in env_admin_emails and env_admin_password and body.password == env_admin_password:
+        token = create_access_token(f"admin:{clean_email}", clean_email, is_admin_portal=True)
+        log_activity(None, "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", clean_email, "Administrator")
+        return {
+            "token": token,
+            "admin": {
+                "id": f"admin:{clean_email}",
+                "email": clean_email,
+                "full_name": "Administrator",
+                "role": "admin",
+                "is_admin": True,
+            },
+        }
+
+    # 2. Otherwise check registered user account with admin privileges
+    conn = get_connection()
+    try:
+        user = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
+        if not user or not verify_password(body.password, user["password"]):
+            raise HTTPException(status_code=401, detail="Invalid admin credentials")
+
+        user_dict = dict(user)
+        if not is_user_admin(user_dict):
+            raise HTTPException(status_code=403, detail="This account does not have admin privileges")
+
+        token = create_access_token(user["id"], user["email"], is_admin_portal=True)
+        log_activity(user["id"], "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", user["email"], user["full_name"])
+        return {
+            "token": token,
+            "admin": {
+                "id": user["id"],
+                "email": user["email"],
+                "full_name": user["full_name"],
+                "role": "admin",
+                "is_admin": True,
+            },
+        }
+    finally:
+        conn.close()
+
+@router.get("/me")
+def get_admin_me(admin_user: dict = Depends(require_admin)):
+    return {"admin": admin_user}
 
 @router.get("/overview")
 def get_admin_overview(admin_user: dict = Depends(require_admin)):

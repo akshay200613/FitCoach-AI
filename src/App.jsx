@@ -11,6 +11,7 @@ import AICoach from './pages/AICoach';
 import Nutrition from './pages/Nutrition';
 import Profile from './pages/Profile';
 import Admin from './pages/Admin';
+import AdminLogin from './pages/AdminLogin';
 import Layout from './components/Layout';
 
 function ProtectedRoute({ children }) {
@@ -47,6 +48,10 @@ function AppRoutes() {
       <Route path="/onboarding" element={
         <ProtectedRoute><Onboarding /></ProtectedRoute>
       } />
+      {/* Standalone Admin Portal (completely separate from customer portal) */}
+      <Route path="/admin/login" element={<AdminLogin />} />
+      <Route path="/admin" element={<Admin />} />
+
       <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
         <Route path="/dashboard" element={<Dashboard />} />
         <Route path="/plan" element={<WorkoutPlan />} />
@@ -55,7 +60,6 @@ function AppRoutes() {
         <Route path="/coach" element={<AICoach />} />
         <Route path="/nutrition" element={<Nutrition />} />
         <Route path="/profile" element={<Profile />} />
-        <Route path="/admin" element={<Admin />} />
       </Route>
       <Route path="*" element={<Navigate to="/" />} />
     </Routes>

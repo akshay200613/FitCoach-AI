@@ -1,7 +1,7 @@
 const API_BASE = '/api';
 
-async function request(url, options = {}) {
-  const token = localStorage.getItem('fitcoach_token');
+async function request(url, options = {}, tokenKey = 'fitcoach_token') {
+  const token = localStorage.getItem(tokenKey);
   const headers = { 'Content-Type': 'application/json', ...options.headers };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
@@ -18,9 +18,12 @@ async function request(url, options = {}) {
   }
 
   if (!res.ok) {
-    if (res.status === 401 && url !== '/auth/login' && url !== '/auth/register') {
+    if (res.status === 401 && tokenKey === 'fitcoach_token' && url !== '/auth/login' && url !== '/auth/register') {
       localStorage.removeItem('fitcoach_token');
       window.dispatchEvent(new CustomEvent('fitcoach:unauthorized'));
+    }
+    if (res.status === 401 && tokenKey === 'fitcoach_admin_token' && url !== '/admin/login') {
+      localStorage.removeItem('fitcoach_admin_token');
     }
 
     let message = 'Request failed';
@@ -39,6 +42,10 @@ async function request(url, options = {}) {
   }
 
   return data;
+}
+
+function adminRequest(url, options = {}) {
+  return request(url, options, 'fitcoach_admin_token');
 }
 
 export const api = {
@@ -83,8 +90,10 @@ export const api = {
   // Account
   deleteAccount: () => request('/auth/account', { method: 'DELETE' }),
 
-  // Admin
-  getAdminOverview: () => request('/admin/overview'),
+  // Admin Portal (isolated session token)
+  adminLogin: (data) => adminRequest('/admin/login', { method: 'POST', body: JSON.stringify(data) }),
+  getAdminMe: () => adminRequest('/admin/me'),
+  getAdminOverview: () => adminRequest('/admin/overview'),
   getAdminActions: (params = {}) => {
     const qs = new URLSearchParams();
     if (params.category && params.category !== 'all') qs.set('category', params.category);
@@ -93,9 +102,9 @@ export const api = {
     if (params.limit) qs.set('limit', String(params.limit));
     if (params.offset) qs.set('offset', String(params.offset));
     const query = qs.toString();
-    return request(`/admin/actions${query ? `?${query}` : ''}`);
+    return adminRequest(`/admin/actions${query ? `?${query}` : ''}`);
   },
-  getAdminUsers: () => request('/admin/users'),
+  getAdminUsers: () => adminRequest('/admin/users'),
   updateUserRole: (userId, role) =>
-    request(`/admin/users/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
+    adminRequest(`/admin/users/${userId}/role`, { method: 'PATCH', body: JSON.stringify({ role }) }),
 };

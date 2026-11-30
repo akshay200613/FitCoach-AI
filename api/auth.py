@@ -12,7 +12,16 @@ security = HTTPBearer(auto_error=False)
 
 def get_admin_emails() -> set[str]:
     raw = os.environ.get("ADMIN_EMAILS", "")
-    return {e.strip().lower() for e in raw.split(",") if e.strip()}
+    emails = {e.strip().lower() for e in raw.split(",") if e.strip()}
+    single = (os.environ.get("ADMIN_EMAIL") or "").strip().lower()
+    if single:
+        emails.add(single)
+    return emails
+
+
+def get_admin_password() -> str | None:
+    pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
+    return pwd if pwd else None
 
 
 def is_user_admin(user: dict | None) -> bool:
@@ -36,10 +45,11 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
-def create_access_token(user_id: str, email: str) -> str:
+def create_access_token(user_id: str, email: str, is_admin_portal: bool = False) -> str:
     payload = {
         "id": user_id,
         "email": email,
+        "is_admin_portal": is_admin_portal,
         "exp": datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=30),
         "iat": datetime.datetime.now(datetime.timezone.utc),
     }
@@ -75,6 +85,19 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
         )
+
+    # Support dedicated env-based admin portal session without requiring a customer row
+    if payload.get("is_admin_portal"):
+        email = (payload.get("email") or "").strip().lower()
+        if email and email in get_admin_emails():
+            return {
+                "id": user_id,
+                "email": email,
+                "full_name": "Administrator",
+                "role": "admin",
+                "is_admin": True,
+                "onboarding_completed": 1,
+            }
 
     conn = get_connection()
     try:

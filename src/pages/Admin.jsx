@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
   Shield,
@@ -15,9 +16,9 @@ import {
   AlertCircle,
   X,
   UserCheck,
+  LogOut,
 } from 'lucide-react';
 import { api } from '../api';
-import { useAuth } from '../AuthContext';
 
 const CATEGORY_TABS = [
   { id: 'all', label: 'All Actions' },
@@ -59,8 +60,10 @@ function formatActionLabel(action) {
 }
 
 export default function Admin() {
-  const { user } = useAuth();
-  const isAdmin = Boolean(user?.is_admin || user?.role === 'admin');
+  const navigate = useNavigate();
+
+  const [adminUser, setAdminUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(true);
 
   const [activeTab, setActiveTab] = useState('actions');
   const [loading, setLoading] = useState(true);
@@ -78,12 +81,26 @@ export default function Admin() {
   const [selectedUserLabel, setSelectedUserLabel] = useState('');
   const [updatingRoleId, setUpdatingRoleId] = useState(null);
 
+  useEffect(() => {
+    const token = localStorage.getItem('fitcoach_admin_token');
+    if (!token) {
+      navigate('/admin/login', { replace: true });
+      return;
+    }
+    api.getAdminMe()
+      .then((res) => {
+        setAdminUser(res.admin);
+        setAuthChecking(false);
+      })
+      .catch(() => {
+        localStorage.removeItem('fitcoach_admin_token');
+        navigate('/admin/login', { replace: true });
+      });
+  }, [navigate]);
+
   const loadAdminData = useCallback(
     async (isManualRefresh = false) => {
-      if (!isAdmin) {
-        setLoading(false);
-        return;
-      }
+      if (authChecking || !adminUser) return;
       if (isManualRefresh) setRefreshing(true);
       setError('');
       try {
@@ -102,18 +119,23 @@ export default function Admin() {
         setTotalActions(actionsRes?.total ?? 0);
         setUsers(Array.isArray(usersRes?.users) ? usersRes.users : []);
       } catch (err) {
-        setError(err.message || 'Failed to load admin dashboard.');
+        setError(err.message || 'Failed to load admin portal data.');
       } finally {
         setLoading(false);
         setRefreshing(false);
       }
     },
-    [isAdmin, category, selectedUserId, search]
+    [authChecking, adminUser, category, selectedUserId, search]
   );
 
   useEffect(() => {
     loadAdminData(false);
   }, [loadAdminData]);
+
+  const handleAdminLogout = () => {
+    localStorage.removeItem('fitcoach_admin_token');
+    navigate('/admin/login', { replace: true });
+  };
 
   const handleToggleRole = async (targetUser) => {
     const nextRole = targetUser.role === 'admin' ? 'user' : 'admin';
@@ -155,29 +177,11 @@ export default function Admin() {
     setActiveTab('actions');
   };
 
-  if (!isAdmin) {
-    return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-gray-900 border border-gray-800 rounded-2xl p-6 sm:p-8 text-center space-y-4">
-          <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto text-amber-400">
-            <Shield className="w-7 h-7" />
-          </div>
-          <h1 className="text-xl font-bold text-white">Admin Access Required</h1>
-          <p className="text-sm text-gray-400 leading-relaxed">
-            Your account does not have administrator privileges. To grant admin access, add your email to{' '}
-            <code className="text-emerald-400 bg-gray-950 px-1.5 py-0.5 rounded">ADMIN_EMAILS</code>{' '}
-            in your environment variables or ask an existing admin to promote your account.
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (loading) {
+  if (authChecking || loading) {
     return (
       <div className="min-h-screen bg-gray-950 text-gray-100 flex flex-col items-center justify-center p-6">
         <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-emerald-500 mb-4" />
-        <p className="text-sm text-gray-400">Loading Admin Activity Console...</p>
+        <p className="text-sm text-gray-400">Loading FitCoach AI Admin Portal...</p>
       </div>
     );
   }
@@ -215,20 +219,46 @@ export default function Admin() {
   ];
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 p-4 sm:p-6 lg:p-8">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
+    <div className="min-h-screen bg-gray-950 text-gray-100">
+      {/* Standalone Admin Portal Topbar */}
+      <header className="sticky top-0 z-30 bg-gray-900/95 backdrop-blur border-b border-gray-800">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Shield className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-lg font-bold tracking-tight text-white">
+                FitCoach AI <span className="text-emerald-400">Admin Portal</span>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline-block text-xs text-gray-400 bg-gray-950 border border-gray-800 px-3 py-1.5 rounded-full">
+              {adminUser?.email}
+            </span>
+            <button
+              type="button"
+              onClick={handleAdminLogout}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gray-800 hover:bg-red-500/15 hover:text-red-400 border border-gray-700 hover:border-red-500/30 text-xs font-semibold text-gray-200 transition cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto p-4 sm:p-6 lg:p-8 space-y-6">
+        {/* Title & Controls */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 bg-gray-900/70 border border-gray-800 rounded-2xl p-5 sm:p-6">
           <div>
-            <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-1">
-              <Shield className="w-4 h-4" />
-              <span>Admin Console</span>
-            </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
               System Activity &amp; User Actions
             </h1>
             <p className="text-sm text-gray-400 mt-1">
-              Monitor every user action, workout session, AI query, and account update in real time.
+              Monitor every customer action, workout session, AI query, and account update in real time.
             </p>
           </div>
 
@@ -502,7 +532,7 @@ export default function Admin() {
                           >
                             View Actions
                           </button>
-                          {u.id !== user?.id && (
+                          {u.id !== adminUser?.id && (
                             <button
                               type="button"
                               onClick={() => handleToggleRole(u)}
@@ -521,7 +551,7 @@ export default function Admin() {
             </div>
           </div>
         )}
-      </div>
+      </main>
     </div>
   );
 }
