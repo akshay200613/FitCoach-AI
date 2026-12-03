@@ -56,7 +56,15 @@ def admin_login(body: AdminLoginRequest):
                 raise HTTPException(status_code=403, detail="This account does not have admin privileges")
 
             token = create_access_token(user["id"], user["email"], is_admin_portal=True)
-            log_activity(user["id"], "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", user["email"], user["full_name"])
+            log_activity(
+                user["id"],
+                "ADMIN_PORTAL_LOGIN",
+                "auth",
+                "Signed in to Admin Portal",
+                user["email"],
+                user["full_name"],
+                conn=conn,
+            )
             return {
                 "token": token,
                 "admin": {

@@ -1,3 +1,4 @@
+from __future__ import annotations
 import uuid
 from fastapi import APIRouter, HTTPException, Depends, status
 from pydantic import BaseModel
@@ -49,7 +50,15 @@ def register(body: RegisterRequest):
                 raise HTTPException(status_code=409, detail="Email already registered")
             raise
 
-        log_activity(user_id, "USER_REGISTERED", "auth", f"New account registered ({role})", clean_email, clean_name)
+        log_activity(
+            user_id,
+            "USER_REGISTERED",
+            "auth",
+            f"New account registered ({role})",
+            clean_email,
+            clean_name,
+            conn=conn,
+        )
 
         token = create_access_token(user_id, clean_email)
         user_payload = {
@@ -66,9 +75,13 @@ def register(body: RegisterRequest):
 
 @router.post("/login")
 def login(body: LoginRequest):
-    clean_email = body.email.lower().strip()
-    conn = get_connection()
+    clean_email = (body.email or "").lower().strip()
+    if not clean_email or not body.password:
+        raise HTTPException(status_code=400, detail="Email and password are required")
+
+    conn = None
     try:
+        conn = get_connection()
         user = conn.execute("SELECT * FROM users WHERE email = ?", (clean_email,)).fetchone()
         if not user or not verify_password(body.password, user["password"]):
             raise HTTPException(status_code=401, detail="Invalid credentials")
@@ -77,7 +90,15 @@ def login(body: LoginRequest):
         admin_flag = is_user_admin(user_dict)
         token = create_access_token(user["id"], user["email"])
 
-        log_activity(user["id"], "USER_LOGIN", "auth", "Signed in to account", user["email"], user["full_name"])
+        log_activity(
+            user["id"],
+            "USER_LOGIN",
+            "auth",
+            "Signed in to account",
+            user["email"],
+            user["full_name"],
+            conn=conn,
+        )
 
         return {
             "token": token,
@@ -87,11 +108,17 @@ def login(body: LoginRequest):
                 "full_name": user["full_name"],
                 "role": "admin" if admin_flag else (user.get("role") or "user"),
                 "is_admin": admin_flag,
-                "onboarding_completed": user["onboarding_completed"],
+                "onboarding_completed": user.get("onboarding_completed") or 0,
             }
         }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        print(f"Login error: {type(exc).__name__}: {exc}")
+        raise HTTPException(status_code=503, detail=f"Unable to sign in right now: {str(exc)}")
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
 
 @router.get("/me")
 def get_me(current_user: dict = Depends(get_current_user)):

@@ -37,15 +37,21 @@ async function request(url, options = {}, tokenKey = 'fitcoach_token') {
 
     let message = 'Request failed';
     if (data) {
-      if (typeof data.error === 'string' && data.error) {
+      if (data?.protection?.vercel_auth_enabled) {
+        message = 'This preview URL is protected by Vercel Authentication. Please use your main production URL or sign in to Vercel.';
+      } else if (typeof data.error === 'string' && data.error) {
         message = data.error;
+      } else if (data.error && typeof data.error.message === 'string' && data.error.message) {
+        message = data.error.message;
       } else if (typeof data.detail === 'string' && data.detail) {
         message = data.detail;
       } else if (Array.isArray(data.detail) && data.detail[0]?.msg) {
         message = data.detail[0].msg;
+      } else if (typeof data.message === 'string' && data.message) {
+        message = data.message;
       }
     } else if (res.status >= 500) {
-      message = 'Server error. Please try again in a moment.';
+      message = `Server error (${res.status}). Please try again in a moment.`;
     }
     throw new Error(message);
   }

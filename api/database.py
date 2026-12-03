@@ -3,6 +3,8 @@ import os
 import ssl
 import uuid
 import json
+import time
+import queue
 import sqlite3
 import threading
 import urllib.parse
@@ -69,36 +71,66 @@ class DBConnectionWrapper:
     def __init__(self, conn, is_postgres: bool = False):
         self._conn = conn
         self._is_postgres = is_postgres
+        self._broken = False
+        self._closed = False
 
     def execute(self, sql: str, params: tuple = ()):
         if self._is_postgres:
             # Convert SQLite '?' placeholders to DB-API '%s'
             pg_sql = sql.replace("?", "%s")
-            cur = self._conn.cursor()
-            cur.execute(pg_sql, params)
-            return DictCursorWrapper(cur, is_postgres=True)
+            try:
+                cur = self._conn.cursor()
+                cur.execute(pg_sql, params)
+                return DictCursorWrapper(cur, is_postgres=True)
+            except Exception:
+                self._broken = True
+                raise
         else:
             cur = self._conn.execute(sql, params)
             return DictCursorWrapper(cur, is_postgres=False)
 
     def executescript(self, script: str):
         if self._is_postgres:
-            cur = self._conn.cursor()
-            for stmt in script.split(";"):
-                s = stmt.strip()
-                if s:
-                    cur.execute(s)
+            try:
+                cur = self._conn.cursor()
+                for stmt in script.split(";"):
+                    s = stmt.strip()
+                    if s:
+                        cur.execute(s)
+            except Exception:
+                self._broken = True
+                raise
         else:
             self._conn.executescript(script)
 
     def commit(self):
-        self._conn.commit()
+        try:
+            self._conn.commit()
+        except Exception:
+            self._broken = True
+            raise
 
     def rollback(self):
-        self._conn.rollback()
+        try:
+            self._conn.rollback()
+        except Exception:
+            self._broken = True
 
     def close(self):
-        self._conn.close()
+        if self._closed:
+            return
+        self._closed = True
+        if self._is_postgres and not self._broken:
+            try:
+                self._conn.rollback()
+                _pg_pool.put_nowait((self._conn, time.monotonic()))
+                return
+            except Exception:
+                pass
+        try:
+            self._conn.close()
+        except Exception:
+            pass
 
     def __enter__(self):
         return self
@@ -110,7 +142,10 @@ class DBConnectionWrapper:
             self.commit()
 
 
-def _connect_postgres(pg_url: str):
+_pg_pool: queue.LifoQueue = queue.LifoQueue(maxsize=6)
+
+
+def _create_raw_postgres(pg_url: str):
     import pg8000.dbapi
 
     parsed = urllib.parse.urlparse(pg_url)
@@ -131,7 +166,7 @@ def _connect_postgres(pg_url: str):
             ssl_context.check_hostname = False
             ssl_context.verify_mode = ssl.CERT_NONE
 
-    conn = pg8000.dbapi.connect(
+    return pg8000.dbapi.connect(
         user=user,
         password=password,
         host=host,
@@ -140,7 +175,28 @@ def _connect_postgres(pg_url: str):
         ssl_context=ssl_context,
         timeout=15,
     )
-    return DBConnectionWrapper(conn, is_postgres=True)
+
+
+def _connect_postgres(pg_url: str) -> DBConnectionWrapper:
+    while not _pg_pool.empty():
+        try:
+            raw_conn, last_used = _pg_pool.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            if time.monotonic() - last_used > 10.0:
+                cur = raw_conn.cursor()
+                cur.execute("SELECT 1")
+                raw_conn.rollback()
+            return DBConnectionWrapper(raw_conn, is_postgres=True)
+        except Exception:
+            try:
+                raw_conn.close()
+            except Exception:
+                pass
+
+    raw_conn = _create_raw_postgres(pg_url)
+    return DBConnectionWrapper(raw_conn, is_postgres=True)
 
 
 def get_connection() -> DBConnectionWrapper:
@@ -148,12 +204,11 @@ def get_connection() -> DBConnectionWrapper:
     if pg_url:
         try:
             return _connect_postgres(pg_url)
-        except Exception as e:
+        except Exception:
             # Retry once after a brief pause in case of a busy pooler
-            import time
-            time.sleep(0.3)
+            time.sleep(0.25)
             try:
-                return _connect_postgres(pg_url)
+                return DBConnectionWrapper(_create_raw_postgres(pg_url), is_postgres=True)
             except Exception as e2:
                 print(f"PostgreSQL connection error: {e2}")
                 raise
@@ -190,6 +245,25 @@ def init_db(raise_on_error: bool = False):
         conn = None
         try:
             conn = get_connection()
+            if pg_url:
+                try:
+                    check = conn.execute(
+                        """
+                        SELECT
+                            to_regclass('public.users') IS NOT NULL AS has_users,
+                            to_regclass('public.activity_logs') IS NOT NULL AS has_logs,
+                            EXISTS (
+                                SELECT 1 FROM information_schema.columns
+                                WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'role'
+                            ) AS has_role
+                        """
+                    ).fetchone()
+                    if check and check.get("has_users") and check.get("has_logs") and check.get("has_role"):
+                        _db_initialized = True
+                        _last_db_error = None
+                        return
+                except Exception:
+                    conn.rollback()
             with conn:
                 conn.executescript(f"""
             CREATE TABLE IF NOT EXISTS users (
@@ -364,11 +438,14 @@ def log_activity(
     details: str | dict = "",
     user_email: str | None = None,
     user_name: str | None = None,
+    conn: DBConnectionWrapper | None = None,
 ):
     """Record a user or system action in activity_logs without interrupting the caller."""
+    owns_conn = conn is None
     try:
         details_str = json.dumps(details) if isinstance(details, dict) else str(details or "")
-        conn = get_connection()
+        if owns_conn:
+            conn = get_connection()
         try:
             if user_id and (user_email is None or user_name is None):
                 u = conn.execute(
@@ -392,7 +469,8 @@ def log_activity(
                     ),
                 )
         finally:
-            conn.close()
+            if owns_conn and conn is not None:
+                conn.close()
     except Exception as e:
         print(f"Activity log error: {e}")
 
