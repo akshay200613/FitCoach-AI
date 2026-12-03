@@ -1,3 +1,5 @@
+from __future__ import annotations
+import re
 import urllib.parse
 
 # Curated exercise video database with verified YouTube video IDs
@@ -139,48 +141,182 @@ EXERCISE_VIDEOS = {
 }
 
 
-def get_exercise_video(exercise_name: str) -> dict:
+_TOKEN_ALIASES = {
+    "ups": "up",
+    "pushups": "pushup",
+    "pullups": "pullup",
+    "chinups": "chinup",
+    "squats": "squat",
+    "lunges": "lunge",
+    "presses": "press",
+    "curls": "curl",
+    "raises": "raise",
+    "flyes": "fly",
+    "flies": "fly",
+    "crunches": "crunch",
+    "extensions": "extension",
+    "pulldowns": "pulldown",
+    "pushdowns": "pushdown",
+    "deadlifts": "deadlift",
+    "rows": "row",
+    "planks": "plank",
+    "dips": "dip",
+    "shrugs": "shrug",
+    "twists": "twist",
+    "kicks": "kick",
+    "bridges": "bridge",
+    "thrusts": "thrust",
+    "swings": "swing",
+    "burpees": "burpee",
+    "climbers": "climber",
+    "crushers": "crusher",
+    "raises": "raise",
+    "biceps": "bicep",
+    "triceps": "tricep",
+    "glutes": "glute",
+    "hamstrings": "hamstring",
+    "calves": "calf",
+    "shoulders": "shoulder",
+    "dumbbells": "dumbbell",
+    "barbells": "barbell",
+    "kettlebells": "kettlebell",
+}
+
+_STOP_WORDS = {"the", "a", "an", "with", "on", "of", "to", "and", "for", "or", "in", "at"}
+
+# Mutually exclusive movement/body-part/equipment cues that should penalize cross-matches
+_EXCLUSIVE_GROUPS = [
+    {"bench", "overhead", "military", "incline", "decline", "shoulder"},
+    {"chest", "leg", "back", "bicep", "tricep", "shoulder", "ab", "calf", "glute", "hamstring"},
+    {"squat", "deadlift", "lunge", "press", "row", "curl", "fly", "raise", "extension", "plank", "crunch", "dip"},
+]
+
+
+def normalize_exercise_name(exercise_name: str) -> str:
+    """Normalize exercise name punctuation, spacing, and common plural/compound variants."""
     if not exercise_name:
-        return {'videoId': None, 'url': '', 'channel': 'FitCoach AI'}
+        return ""
+    text = str(exercise_name).lower().strip()
+    text = text.replace("push-up", "push up").replace("pull-up", "pull up").replace("chin-up", "chin up")
+    text = text.replace("v-up", "v up").replace("t-bar", "t bar")
+    text = re.sub(r"[^a-z0-9\s]", " ", text)
+    words = []
+    for word in text.split():
+        mapped = _TOKEN_ALIASES.get(word, word)
+        if mapped.endswith("s") and len(mapped) > 4 and not mapped.endswith("ss"):
+            mapped = mapped[:-1]
+        words.append(mapped)
+    return " ".join(words)
 
-    key = exercise_name.lower().strip()
 
-    # Direct match
-    if key in EXERCISE_VIDEOS:
-        vid = EXERCISE_VIDEOS[key]
-        return {
-            'videoId': vid['videoId'],
-            'url': f"https://www.youtube.com/embed/{vid['videoId']}",
-            'channel': vid['channel'],
-        }
+def tokenize_exercise_name(exercise_name: str) -> tuple[str, ...]:
+    norm = normalize_exercise_name(exercise_name)
+    return tuple(w for w in norm.split() if w and w not in _STOP_WORDS)
 
-    # Fuzzy match
-    for ex_key, data in EXERCISE_VIDEOS.items():
-        if key in ex_key or ex_key in key:
-            return {
-                'videoId': data['videoId'],
-                'url': f"https://www.youtube.com/embed/{data['videoId']}",
-                'channel': data['channel'],
-            }
 
-    # Word match
-    words = [w for w in key.split() if len(w) > 2]
-    for ex_key, data in EXERCISE_VIDEOS.items():
-        match_count = sum(1 for w in words if w in ex_key)
-        if match_count >= 2 or (len(words) == 1 and match_count == 1):
-            return {
-                'videoId': data['videoId'],
-                'url': f"https://www.youtube.com/embed/{data['videoId']}",
-                'channel': data['channel'],
-            }
+_NORMALIZED_VIDEO_INDEX: list[tuple[str, str, tuple[str, ...], dict]] = []
 
-    # Fallback to search query embed
-    query = urllib.parse.quote(f"{exercise_name} exercise form tutorial")
+
+def _get_video_index() -> list[tuple[str, str, tuple[str, ...], dict]]:
+    if not _NORMALIZED_VIDEO_INDEX:
+        for raw_key, data in EXERCISE_VIDEOS.items():
+            norm = normalize_exercise_name(raw_key)
+            tokens = tokenize_exercise_name(raw_key)
+            _NORMALIZED_VIDEO_INDEX.append((raw_key, norm, tokens, data))
+    return _NORMALIZED_VIDEO_INDEX
+
+
+def _embed_payload(data: dict) -> dict:
     return {
-        'videoId': None,
-        'url': f"https://www.youtube.com/embed?listType=search&list={query}",
-        'channel': 'YouTube Search',
+        "videoId": data["videoId"],
+        "url": f"https://www.youtube.com/embed/{data['videoId']}",
+        "channel": data["channel"],
     }
+
+
+def _search_fallback(exercise_name: str) -> dict:
+    query = urllib.parse.quote(f"{exercise_name.strip()} exercise form tutorial")
+    return {
+        "videoId": None,
+        "url": f"https://www.youtube.com/embed?listType=search&list={query}",
+        "channel": "YouTube Search",
+    }
+
+
+def _has_exclusive_conflict(q_tokens: set[str], ex_tokens: set[str]) -> bool:
+    for group in _EXCLUSIVE_GROUPS:
+        q_in = q_tokens & group
+        ex_in = ex_tokens & group
+        if q_in and ex_in and q_in != ex_in:
+            # Allow subset only if query didn't specify a different cue inside the group
+            if (q_in - ex_in):
+                return True
+    return False
+
+
+def get_exercise_video(exercise_name: str) -> dict:
+    if not exercise_name or not str(exercise_name).strip():
+        return {"videoId": None, "url": "", "channel": "FitCoach AI"}
+
+    raw_key = str(exercise_name).lower().strip()
+    if raw_key in EXERCISE_VIDEOS:
+        return _embed_payload(EXERCISE_VIDEOS[raw_key])
+
+    norm_query = normalize_exercise_name(raw_key)
+    if not norm_query:
+        return _search_fallback(exercise_name)
+
+    q_tokens_tuple = tokenize_exercise_name(raw_key)
+    q_tokens = set(q_tokens_tuple)
+    index = _get_video_index()
+
+    # 1. Exact normalized match
+    for _, norm_ex, _, data in index:
+        if norm_query == norm_ex:
+            return _embed_payload(data)
+
+    # 2. Ranked token overlap with ambiguity & movement-conflict guards
+    scored: list[tuple[float, dict]] = []
+    for _, _, ex_tokens_tuple, data in index:
+        ex_tokens = set(ex_tokens_tuple)
+        if not ex_tokens or not q_tokens:
+            continue
+        if _has_exclusive_conflict(q_tokens, ex_tokens):
+            continue
+
+        overlap = len(q_tokens & ex_tokens)
+        if overlap == 0:
+            continue
+
+        # Require at least 2 shared tokens for multi-word queries, or exact 1-token match for single-word queries
+        if len(q_tokens) >= 2 and overlap < 2:
+            continue
+        if len(q_tokens) == 1 and len(ex_tokens) > 2:
+            continue
+
+        union = len(q_tokens | ex_tokens)
+        jaccard = overlap / union if union else 0.0
+        containment = overlap / len(q_tokens)
+        score = 0.65 * jaccard + 0.35 * containment
+
+        # Require strong similarity so unrelated movements sharing generic words don't cross-match
+        if jaccard >= 0.5 and score >= 0.6:
+            scored.append((score, data))
+
+    if scored:
+        scored.sort(key=lambda item: item[0], reverse=True)
+        top_score, top_data = scored[0]
+        # Ambiguity guard: if a distinct videoId ties closely with the best score, prefer search fallback
+        competing_ids = {
+            item[1]["videoId"]
+            for item in scored
+            if (top_score - item[0]) < 0.05
+        }
+        if len(competing_ids) == 1 or top_score >= 0.85:
+            return _embed_payload(top_data)
+
+    # 3. Reliable YouTube search fallback
+    return _search_fallback(exercise_name)
 
 
 def get_all_exercises() -> list:

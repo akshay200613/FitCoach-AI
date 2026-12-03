@@ -1,5 +1,8 @@
 from __future__ import annotations
 import os
+import hmac
+import secrets
+import logging
 import datetime
 import bcrypt
 import jwt
@@ -7,7 +10,68 @@ from fastapi import HTTPException, Security, Depends, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from database import get_connection
 
-JWT_SECRET = os.environ.get("JWT_SECRET", "228140238f218d0dcc7df396e944a63223feceaf4afe9519d10cad343b13fcb6")
+logger = logging.getLogger("fitcoach.auth")
+
+_PLACEHOLDER_SECRETS = {
+    "your_jwt_secret_key_here",
+    "changeme",
+    "secret",
+    "jwt_secret",
+    "default",
+}
+_MIN_SECRET_LENGTH = 32
+_DEV_JWT_SECRET: str | None = None
+
+
+def _is_production_env() -> bool:
+    env_name = (os.environ.get("ENVIRONMENT") or os.environ.get("ENV") or "").strip().lower()
+    return bool(
+        os.environ.get("VERCEL")
+        or os.environ.get("VERCEL_ENV")
+        or os.environ.get("AWS_LAMBDA_FUNCTION_NAME")
+        or env_name == "production"
+    )
+
+
+def _validate_jwt_secret(secret: str) -> None:
+    if not secret or secret.lower() in _PLACEHOLDER_SECRETS:
+        raise RuntimeError(
+            "Invalid JWT_SECRET configuration: placeholder or empty secret is not allowed."
+        )
+    if len(secret) < _MIN_SECRET_LENGTH:
+        raise RuntimeError(
+            f"Invalid JWT_SECRET configuration: secret must be at least {_MIN_SECRET_LENGTH} characters."
+        )
+    if len(set(secret)) < 8:
+        raise RuntimeError(
+            "Invalid JWT_SECRET configuration: secret has insufficient character variety."
+        )
+
+
+def resolve_jwt_secret() -> str:
+    """Resolve and validate the signing secret for customer and admin JWTs."""
+    global _DEV_JWT_SECRET
+    raw = (os.environ.get("JWT_SECRET") or "").strip()
+
+    if raw:
+        _validate_jwt_secret(raw)
+        return raw
+
+    if _is_production_env():
+        raise RuntimeError(
+            "JWT_SECRET environment variable is required in production and cannot be empty."
+        )
+
+    if _DEV_JWT_SECRET is None:
+        _DEV_JWT_SECRET = secrets.token_hex(32)
+        logger.warning(
+            "JWT_SECRET is not set; generated an ephemeral development secret for this process. "
+            "Set JWT_SECRET in .env to persist sessions across restarts."
+        )
+    return _DEV_JWT_SECRET
+
+
+JWT_SECRET = resolve_jwt_secret()
 security = HTTPBearer(auto_error=False)
 
 
@@ -22,7 +86,19 @@ def get_admin_emails() -> set[str]:
 
 def get_admin_password() -> str | None:
     pwd = (os.environ.get("ADMIN_PASSWORD") or "").strip()
-    return pwd if pwd else None
+    if not pwd or pwd.lower() in {"your_admin_password_here", "changeme"}:
+        return None
+    return pwd
+
+
+def verify_admin_password(provided_password: str, expected_password: str | None) -> bool:
+    """Compare administrator passwords in constant time to prevent timing side-channels."""
+    if not provided_password or not expected_password:
+        return False
+    return hmac.compare_digest(
+        provided_password.encode("utf-8"),
+        expected_password.encode("utf-8"),
+    )
 
 
 def is_user_admin(user: dict | None) -> bool:

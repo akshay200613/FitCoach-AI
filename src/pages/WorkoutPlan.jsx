@@ -11,6 +11,9 @@ import {
   AlertTriangle,
   Flame,
   Coffee,
+  ArrowLeftRight,
+  Check,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
@@ -95,14 +98,70 @@ function SectionAccordion({ title, subtitle, duration, items, icon: Icon, accent
   );
 }
 
-function ExerciseCard({ exercise, index }) {
+function ExerciseCard({ exercise, index, dayName, dayExercises, onSubstituteConfirmed }) {
   const [showDemo, setShowDemo] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [showMistakes, setShowMistakes] = useState(false);
+  const [showAlts, setShowAlts] = useState(false);
+  const [altsLoading, setAltsLoading] = useState(false);
+  const [altsError, setAltsError] = useState('');
+  const [altsData, setAltsData] = useState(null);
+  const [previewVideoAlt, setPreviewVideoAlt] = useState(null);
+  const [swappingName, setSwappingName] = useState('');
 
   const hasVideo = Boolean(exercise.video?.url);
   const instructions = Array.isArray(exercise.instructions) ? exercise.instructions : [];
   const mistakes = Array.isArray(exercise.mistakes) ? exercise.mistakes : [];
+
+  const handleToggleAlternatives = async () => {
+    if (showAlts) {
+      setShowAlts(false);
+      setPreviewVideoAlt(null);
+      return;
+    }
+    setShowAlts(true);
+    if (altsData) return;
+    setAltsLoading(true);
+    setAltsError('');
+    try {
+      const excludeList = (dayExercises || [])
+        .map((e) => e?.name)
+        .filter((n) => n && n !== exercise.name)
+        .join(',');
+      const res = await api.getExerciseAlternatives({
+        exercise_name: exercise.name,
+        target_muscle: exercise.muscle || '',
+        exclude: excludeList,
+      });
+      setAltsData(res);
+    } catch (err) {
+      setAltsError(err.message || 'Could not load alternatives.');
+    } finally {
+      setAltsLoading(false);
+    }
+  };
+
+  const handleConfirmSwap = async (altName) => {
+    if (swappingName) return;
+    setSwappingName(altName);
+    setAltsError('');
+    try {
+      await onSubstituteConfirmed(dayName, exercise.name, altName);
+      setShowAlts(false);
+      setAltsData(null);
+      setPreviewVideoAlt(null);
+    } catch (err) {
+      setAltsError(err.message || 'Could not apply substitution.');
+    } finally {
+      setSwappingName('');
+    }
+  };
+
+  const handleCancelSwap = () => {
+    setShowAlts(false);
+    setPreviewVideoAlt(null);
+    setAltsError('');
+  };
 
   return (
     <motion.div
@@ -118,6 +177,16 @@ function ExerciseCard({ exercise, index }) {
               {index + 1}
             </span>
             <h3 className="text-lg font-semibold text-white">{exercise.name}</h3>
+            {exercise.substitutedFrom && (
+              <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/25">
+                Swapped from {exercise.substitutedFrom}
+              </span>
+            )}
+            {exercise.progressionAppliedAt && (
+              <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                Progressed{exercise.targetWeightKg != null ? ` (${exercise.targetWeightKg} kg)` : ''}
+              </span>
+            )}
             {exercise.muscle && (
               <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
                 {exercise.muscle}
@@ -139,29 +208,45 @@ function ExerciseCard({ exercise, index }) {
           )}
         </div>
 
-        {hasVideo && (
-          <button
-            type="button"
-            onClick={() => setShowDemo((prev) => !prev)}
-            className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors shrink-0 cursor-pointer ${
-              showDemo
-                ? 'bg-emerald-500 text-gray-950 hover:bg-emerald-400'
-                : 'bg-gray-800 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/15'
-            }`}
-          >
-            {showDemo ? (
-              <>
-                <Eye className="w-4 h-4" />
-                Hide Demo
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4" />
-                Watch Demo
-              </>
-            )}
-          </button>
-        )}
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onSubstituteConfirmed && (
+            <button
+              type="button"
+              onClick={handleToggleAlternatives}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors shrink-0 cursor-pointer ${
+                showAlts
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  : 'bg-gray-800 text-gray-200 border border-gray-700 hover:border-sky-500/40 hover:text-sky-300'
+              }`}
+            >
+              <ArrowLeftRight className="w-4 h-4" />
+              Alternatives
+            </button>
+          )}
+          {hasVideo && (
+            <button
+              type="button"
+              onClick={() => setShowDemo((prev) => !prev)}
+              className={`inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-colors shrink-0 cursor-pointer ${
+                showDemo
+                  ? 'bg-emerald-500 text-gray-950 hover:bg-emerald-400'
+                  : 'bg-gray-800 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/15'
+              }`}
+            >
+              {showDemo ? (
+                <>
+                  <Eye className="w-4 h-4" />
+                  Hide Demo
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4" />
+                  Watch Demo
+                </>
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -297,6 +382,118 @@ function ExerciseCard({ exercise, index }) {
           )}
         </div>
       )}
+
+      <AnimatePresence initial={false}>
+        {showAlts && (
+          <motion.div
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2 }}
+            className="overflow-hidden"
+          >
+            <div className="mt-4 pt-4 border-t border-gray-800/80 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-semibold text-white">
+                    Exercise Alternatives for {exercise.name}
+                  </h4>
+                  <p className="text-xs text-gray-400">
+                    Filtered by your available equipment, experience level, and reported restrictions.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelSwap}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-300 transition cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Cancel
+                </button>
+              </div>
+
+              {altsLoading && (
+                <p className="text-xs text-gray-400 py-2">Finding suitable alternatives...</p>
+              )}
+
+              {altsError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
+                  {altsError}
+                </div>
+              )}
+
+              {!altsLoading && altsData && (altsData.alternatives || []).length === 0 && (
+                <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs">
+                  {altsData.message ||
+                    'No suitable exercise alternatives matched your equipment and restrictions.'}
+                </div>
+              )}
+
+              {!altsLoading && (altsData?.alternatives || []).length > 0 && (
+                <div className="space-y-2.5">
+                  {altsData.alternatives.map((alt) => (
+                    <div
+                      key={alt.id || alt.name}
+                      className="bg-gray-950/80 border border-gray-800 rounded-xl p-3.5 space-y-2"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-semibold text-white">{alt.name}</span>
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-gray-800 text-gray-300">
+                              {alt.difficulty}
+                            </span>
+                            <span className="text-xs px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/20">
+                              Equipment: {(alt.equipment_labels || ['Bodyweight']).join(', ')}
+                            </span>
+                          </div>
+                          {alt.reason && (
+                            <p className="text-xs text-gray-400 mt-1">{alt.reason}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {alt.video?.url && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewVideoAlt((prev) => (prev === alt.name ? null : alt.name))
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-emerald-400 border border-emerald-500/25 cursor-pointer"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              {previewVideoAlt === alt.name ? 'Hide Video' : 'Preview'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={Boolean(swappingName)}
+                            onClick={() => handleConfirmSwap(alt.name)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-gray-950 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            {swappingName === alt.name ? 'Swapping...' : 'Accept Swap'}
+                          </button>
+                        </div>
+                      </div>
+                      {previewVideoAlt === alt.name && alt.video?.url && (
+                        <div className="aspect-video w-full rounded-lg overflow-hidden border border-gray-800 bg-gray-900">
+                          <iframe
+                            src={alt.video.url}
+                            title={`${alt.name} alternative demo`}
+                            className="w-full h-full"
+                            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                            allowFullScreen
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }
@@ -310,6 +507,10 @@ export default function WorkoutPlan() {
   const [selectedDayIndex, setSelectedDayIndex] = useState(0);
   const [warmUpOpen, setWarmUpOpen] = useState(false);
   const [coolDownOpen, setCoolDownOpen] = useState(false);
+  const [recommendations, setRecommendations] = useState([]);
+  const [recSummary, setRecSummary] = useState('');
+  const [checkingRecs, setCheckingRecs] = useState(false);
+  const [decidingRecId, setDecidingRecId] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -318,10 +519,14 @@ export default function WorkoutPlan() {
       try {
         setLoading(true);
         setError('');
-        const data = await api.getActivePlan();
+        const [data, recData] = await Promise.all([
+          api.getActivePlan(),
+          api.getWorkoutRecommendations().catch(() => ({ pending: [] })),
+        ]);
         if (!isMounted) return;
         const activePlan = data?.plan || null;
         setPlan(activePlan);
+        setRecommendations(recData?.pending || []);
         if (activePlan?.schedule) {
           setSelectedDayIndex(getDefaultDayIndex(activePlan.schedule));
         }
@@ -338,6 +543,38 @@ export default function WorkoutPlan() {
       isMounted = false;
     };
   }, []);
+
+  const handleCheckProgression = async () => {
+    if (checkingRecs) return;
+    setCheckingRecs(true);
+    setError('');
+    try {
+      const res = await api.generateWorkoutRecommendations();
+      setRecommendations(res?.pending || []);
+      setRecSummary(res?.summary_message || '');
+    } catch (err) {
+      setError(err.message || 'Failed to check adaptive progression');
+    } finally {
+      setCheckingRecs(false);
+    }
+  };
+
+  const handleDecision = async (recId, decision) => {
+    if (decidingRecId) return;
+    setDecidingRecId(recId);
+    setError('');
+    try {
+      const res = await api.decideWorkoutRecommendation(recId, decision);
+      setRecommendations((prev) => prev.filter((r) => r.id !== recId));
+      if (decision === 'accept' && res?.plan) {
+        setPlan(res.plan);
+      }
+    } catch (err) {
+      setError(err.message || 'Could not save recommendation decision');
+    } finally {
+      setDecidingRecId('');
+    }
+  };
 
   const handleGeneratePlan = async () => {
     try {
@@ -364,6 +601,18 @@ export default function WorkoutPlan() {
     setSelectedDayIndex(idx);
     setWarmUpOpen(false);
     setCoolDownOpen(false);
+  };
+
+  const handleSubstituteConfirmed = async (dayName, originalExercise, replacementExercise) => {
+    const res = await api.substituteExercise({
+      plan_id: plan?.id || null,
+      day_name: dayName,
+      original_exercise: originalExercise,
+      replacement_exercise: replacementExercise,
+    });
+    if (res?.plan) {
+      setPlan(res.plan);
+    }
   };
 
   if (loading) {
@@ -450,7 +699,7 @@ export default function WorkoutPlan() {
               )}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 items-center">
               {plan.level && (
                 <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-semibold capitalize">
                   <Flame className="w-3.5 h-3.5" />
@@ -472,6 +721,15 @@ export default function WorkoutPlan() {
                   {plan.location}
                 </span>
               )}
+              <button
+                type="button"
+                onClick={handleCheckProgression}
+                disabled={checkingRecs}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 hover:bg-sky-500/25 text-xs font-semibold transition cursor-pointer disabled:opacity-60"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${checkingRecs ? 'animate-spin' : ''}`} />
+                {checkingRecs ? 'Analyzing...' : 'Check Progression'}
+              </button>
             </div>
           </div>
 
@@ -481,7 +739,89 @@ export default function WorkoutPlan() {
               <span>{error}</span>
             </div>
           )}
+
+          {recSummary && recommendations.length === 0 && (
+            <div className="mt-4 p-3.5 rounded-xl bg-gray-950/70 border border-gray-800 text-xs text-gray-300">
+              {recSummary}
+            </div>
+          )}
         </div>
+
+        {/* Pending Progression Recommendations */}
+        {recommendations.length > 0 && (
+          <div className="bg-gray-900 border border-sky-500/30 rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-white">
+                  Adaptive Progression Suggestions ({recommendations.length})
+                </h2>
+                <p className="text-xs text-gray-400">
+                  Based on your completed sessions and logged weights. Your plan updates only if you approve.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-3">
+              {recommendations.map((rec) => {
+                const curr = rec.current_prescription || {};
+                const sugg = rec.suggested_prescription || {};
+                const isBusy = decidingRecId === rec.id;
+                return (
+                  <div
+                    key={rec.id}
+                    className="rounded-xl border border-gray-800 bg-gray-950/70 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold text-white">
+                          {rec.exercise_name}
+                        </span>
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-sky-500/10 text-sky-300 border border-sky-500/20">
+                          {rec.day_name}
+                        </span>
+                        <span className="text-xs px-2 py-0.5 rounded-full bg-gray-800 text-gray-300 capitalize">
+                          Confidence: {rec.confidence}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-300">{rec.ai_explanation || rec.reason}</p>
+                      <p className="text-xs text-emerald-400 font-medium">
+                        Current: {curr.sets}×{curr.reps}
+                        {curr.reference_weight_kg != null ? ` @ ${curr.reference_weight_kg} kg` : ''} → Suggested: {sugg.sets}×{sugg.reps}
+                        {sugg.suggested_weight_kg != null ? ` @ ${sugg.suggested_weight_kg} kg` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={Boolean(decidingRecId)}
+                        onClick={() => handleDecision(rec.id, 'accept')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-gray-950 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {isBusy ? 'Saving...' : 'Accept'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(decidingRecId)}
+                        onClick={() => handleDecision(rec.id, 'keep')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 cursor-pointer"
+                      >
+                        Keep Current
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(decidingRecId)}
+                        onClick={() => handleDecision(rec.id, 'reject')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Day Selector Tabs */}
         {schedule.length > 0 && (
@@ -611,6 +951,9 @@ export default function WorkoutPlan() {
                         key={`${exercise.name}-${idx}`}
                         exercise={exercise}
                         index={idx}
+                        dayName={selectedDay.day}
+                        dayExercises={selectedDay.exercises || []}
+                        onSubstituteConfirmed={handleSubstituteConfirmed}
                       />
                     ))}
                   </div>

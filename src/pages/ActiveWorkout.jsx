@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
+import { parseDefaultReps, parseSetSubmissionValues } from '../utils/workoutSet';
 
 const DAYS_OF_WEEK = [
   'Sunday',
@@ -37,12 +38,6 @@ function parseRestSeconds(restValue) {
   if (Number.isNaN(amount)) return 60;
   if (text.includes('min')) return amount * 60;
   return amount;
-}
-
-function parseDefaultReps(repsValue) {
-  if (!repsValue) return '';
-  const match = String(repsValue).match(/(\d+)/);
-  return match ? match[1] : '';
 }
 
 function getEmbedUrl(url) {
@@ -261,7 +256,7 @@ export default function ActiveWorkout() {
   };
 
   const handleStartWorkout = async () => {
-    if (!plan || !todayWorkout || exercises.length === 0) return;
+    if (!plan || !todayWorkout || exercises.length === 0 || startingSession) return;
     setStartingSession(true);
     setActionError(null);
     try {
@@ -310,23 +305,33 @@ export default function ActiveWorkout() {
     const totals = calculateTotals(latestLogs);
 
     try {
-      if (sessionId) {
+      if (sessionId && workoutState !== 'completed') {
         await api.completeSession({
           session_id: sessionId,
           total_duration_minutes: durationMinutes,
         });
       }
-    } catch (err) {
-      setActionError(
-        err.message || 'Workout finished locally, but failed to sync completion.'
-      );
-    } finally {
       setSummaryData({
         ...totals,
         durationMinutes,
         durationFormatted: formatSeconds(totalSeconds),
       });
       setWorkoutState('completed');
+    } catch (err) {
+      const msg = err?.message || '';
+      if (msg.toLowerCase().includes('already completed')) {
+        setSummaryData({
+          ...totals,
+          durationMinutes,
+          durationFormatted: formatSeconds(totalSeconds),
+        });
+        setWorkoutState('completed');
+      } else {
+        setActionError(
+          msg || 'Workout finished locally, but failed to sync completion.'
+        );
+      }
+    } finally {
       setCompletingWorkout(false);
     }
   };
@@ -334,25 +339,34 @@ export default function ActiveWorkout() {
   const handleCompleteSet = async (exIdx, setIdx) => {
     const exercise = exercises[exIdx];
     const currentSet = setLogs[exIdx]?.[setIdx];
-    if (!exercise || !currentSet || currentSet.completed || savingSetKey) return;
+    if (
+      !exercise ||
+      !currentSet ||
+      currentSet.completed ||
+      currentSet.skipped ||
+      savingSetKey ||
+      completingWorkout
+    ) {
+      return;
+    }
+
+    const parsed = parseSetSubmissionValues(currentSet);
+    if (!parsed.ok) {
+      setActionError(parsed.error);
+      return;
+    }
 
     const key = `${exIdx}-${setIdx}`;
     setSavingSetKey(key);
     setActionError(null);
-
-    const parsedReps =
-      parseInt(currentSet.reps, 10) ||
-      parseInt(parseDefaultReps(currentSet.targetReps), 10) ||
-      0;
-    const parsedWeight = parseFloat(currentSet.weight) || 0;
 
     try {
       await api.recordSet({
         session_id: sessionId,
         exercise_name: exercise.name,
         set_number: currentSet.setNumber,
-        reps: parsedReps,
-        weight_kg: parsedWeight,
+        reps: parsed.reps,
+        weight_kg: parsed.weightKg,
         skipped: false,
       });
 
@@ -360,8 +374,8 @@ export default function ActiveWorkout() {
         idx === setIdx
           ? {
               ...item,
-              reps: String(parsedReps),
-              weight: currentSet.weight === '' ? '0' : currentSet.weight,
+              reps: String(parsed.reps),
+              weight: parsed.weightKg === null ? '' : String(parsed.weightKg),
               completed: true,
               skipped: false,
             }
@@ -406,7 +420,7 @@ export default function ActiveWorkout() {
   };
 
   const handleSkipExercise = async () => {
-    if (!currentExercise || skippingExercise) return;
+    if (!currentExercise || skippingExercise || completingWorkout) return;
     setSkippingExercise(true);
     setActionError(null);
 
@@ -421,7 +435,7 @@ export default function ActiveWorkout() {
             exercise_name: currentExercise.name,
             set_number: s.setNumber,
             reps: 0,
-            weight_kg: 0,
+            weight_kg: null,
             skipped: true,
           })
         )
@@ -1045,7 +1059,7 @@ export default function ActiveWorkout() {
                                       inputMode="decimal"
                                       disabled={isDone || isSkipped}
                                       value={setItem.weight}
-                                      placeholder="0"
+                                      placeholder="Optional"
                                       onChange={(e) =>
                                         handleSetInputChange(
                                           currentExerciseIndex,

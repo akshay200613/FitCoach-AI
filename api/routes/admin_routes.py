@@ -1,6 +1,7 @@
 from __future__ import annotations
-from fastapi import APIRouter, HTTPException, Depends, Query
-from pydantic import BaseModel
+import logging
+from fastapi import APIRouter, HTTPException, Depends, status
+from pydantic import BaseModel, Field
 from database import get_connection, log_activity
 from auth import (
     require_admin,
@@ -9,16 +10,19 @@ from auth import (
     is_user_admin,
     get_admin_emails,
     get_admin_password,
+    verify_admin_password,
 )
+
+logger = logging.getLogger("fitcoach.admin")
 
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 class AdminLoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=1, max_length=254)
+    password: str = Field(..., min_length=1, max_length=256)
 
 class UpdateRoleRequest(BaseModel):
-    role: str
+    role: str = Field(..., min_length=1, max_length=32)
 
 @router.post("/login")
 def admin_login(body: AdminLoginRequest):
@@ -29,9 +33,9 @@ def admin_login(body: AdminLoginRequest):
     env_admin_emails = get_admin_emails()
     env_admin_password = get_admin_password()
 
-    # 1. Check dedicated ADMIN_EMAILS + ADMIN_PASSWORD from environment
+    # 1. Check dedicated ADMIN_EMAILS + ADMIN_PASSWORD from environment (constant-time)
     if clean_email in env_admin_emails and env_admin_password:
-        if body.password == env_admin_password:
+        if verify_admin_password(body.password, env_admin_password):
             token = create_access_token(f"admin:{clean_email}", clean_email, is_admin_portal=True)
             log_activity(None, "ADMIN_PORTAL_LOGIN", "auth", "Signed in to Admin Portal", clean_email, "Administrator")
             return {
@@ -77,16 +81,16 @@ def admin_login(body: AdminLoginRequest):
             }
     except HTTPException:
         raise
-    except Exception as exc:
-        print(f"Admin login DB lookup error: {exc}")
+    except Exception:
+        logger.exception("Admin login database lookup failed")
         if clean_email in env_admin_emails and not env_admin_password:
             raise HTTPException(
                 status_code=400,
                 detail="ADMIN_PASSWORD is not configured in Vercel environment variables. Please add ADMIN_PASSWORD in your Vercel Project Settings.",
             )
         raise HTTPException(
-            status_code=503,
-            detail=f"Database connection error: {str(exc)}",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable. Please try again later.",
         )
     finally:
         if conn is not None:
@@ -311,6 +315,7 @@ def update_user_role(
             f"Changed {target['email']} role to {new_role}",
             admin_user.get("email"),
             admin_user.get("full_name"),
+            conn=conn,
         )
         return {"message": f"User role updated to {new_role}", "role": new_role}
     finally:

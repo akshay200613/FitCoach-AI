@@ -88,6 +88,24 @@ export const api = {
   getSessions: () => request('/workout/sessions'),
   getSessionDetail: (id) => request(`/workout/session/${id}`),
   getWorkoutStats: () => request('/workout/stats'),
+  getExerciseAlternatives: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.exercise_name) qs.set('exercise_name', params.exercise_name);
+    if (params.exercise_id) qs.set('exercise_id', params.exercise_id);
+    if (params.target_muscle) qs.set('target_muscle', params.target_muscle);
+    if (params.exclude) qs.set('exclude', params.exclude);
+    return request(`/workout/alternatives?${qs.toString()}`);
+  },
+  substituteExercise: (data) =>
+    request('/workout/alternatives/substitute', { method: 'POST', body: JSON.stringify(data) }),
+  getWorkoutRecommendations: () => request('/workout/recommendations'),
+  generateWorkoutRecommendations: () =>
+    request('/workout/recommendations/generate', { method: 'POST' }),
+  decideWorkoutRecommendation: (recId, decision) =>
+    request(`/workout/recommendations/${recId}/decide`, {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
+    }),
 
   // Progress
   addMeasurement: (data) => request('/progress', { method: 'POST', body: JSON.stringify(data) }),

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
+import { formatFullDate } from '../utils/date';
 
 const DAYS_OF_WEEK = [
   'Sunday',
@@ -71,13 +72,7 @@ function formatGoalLabel(goal) {
 
 function formatSessionDate(dateStr) {
   if (!dateStr) return 'Recently';
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) return dateStr;
-  return parsed.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
+  return formatFullDate(dateStr);
 }
 
 function DashboardSkeleton() {
@@ -156,11 +151,14 @@ function DashboardSkeleton() {
 }
 
 async function fetchDashboardPayload() {
-  const [statsRes, planRes, onboardingRes, sessionsRes] = await Promise.all([
+  const [statsRes, planRes, onboardingRes, sessionsRes, recsRes, progressRes, nutritionRes] = await Promise.all([
     api.getWorkoutStats(),
     api.getActivePlan(),
     api.getOnboardingData(),
     api.getSessions().catch(() => ({ sessions: [] })),
+    api.getWorkoutRecommendations().catch(() => ({ pending: [] })),
+    api.getProgressSummary().catch(() => null),
+    api.getNutrition().catch(() => null),
   ]);
 
   let sessions = [];
@@ -175,6 +173,9 @@ async function fetchDashboardPayload() {
     plan: planRes?.plan || null,
     onboarding: onboardingRes || {},
     sessions,
+    pendingRecs: recsRes?.pending || [],
+    progressSummary: progressRes || null,
+    nutrition: nutritionRes?.nutrition || null,
   };
 }
 
@@ -186,6 +187,10 @@ export default function Dashboard() {
   const [activePlan, setActivePlan] = useState(null);
   const [onboardingData, setOnboardingData] = useState(null);
   const [recentSessions, setRecentSessions] = useState([]);
+  const [pendingRecs, setPendingRecs] = useState([]);
+  const [progressSummary, setProgressSummary] = useState(null);
+  const [nutritionProfile, setNutritionProfile] = useState(null);
+  const [decidingRecId, setDecidingRecId] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [generatingPlan, setGeneratingPlan] = useState(false);
@@ -197,6 +202,9 @@ export default function Dashboard() {
     setActivePlan(payload.plan);
     setOnboardingData(payload.onboarding);
     setRecentSessions(payload.sessions);
+    setPendingRecs(payload.pendingRecs || []);
+    setProgressSummary(payload.progressSummary || null);
+    setNutritionProfile(payload.nutrition || null);
     setError('');
   }, []);
 
@@ -247,6 +255,22 @@ export default function Dashboard() {
       setPlanError(err?.message || 'Could not generate a workout plan.');
     } finally {
       setGeneratingPlan(false);
+    }
+  };
+
+  const handleRecommendationDecision = async (recId, decision) => {
+    if (decidingRecId) return;
+    setDecidingRecId(recId);
+    try {
+      const res = await api.decideWorkoutRecommendation(recId, decision);
+      setPendingRecs((prev) => prev.filter((r) => r.id !== recId));
+      if (decision === 'accept' && res?.plan) {
+        setActivePlan(res.plan);
+      }
+    } catch {
+      // Keep list intact on transient failure
+    } finally {
+      setDecidingRecId('');
     }
   };
 
@@ -495,6 +519,88 @@ export default function Dashboard() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Primary Column */}
           <div className="lg:col-span-2 space-y-6">
+            {/* Pending Adaptive Progression Banner */}
+            {pendingRecs.length > 0 && (
+              <motion.section
+                variants={itemVariants}
+                className="bg-gray-900 border border-sky-500/35 rounded-xl p-5 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-sky-500/10 border border-sky-500/20 flex items-center justify-center">
+                      <TrendingUp className="w-5 h-5 text-sky-400" />
+                    </div>
+                    <div>
+                      <h2 className="text-base font-semibold text-white">
+                        Progression Suggestions Ready ({pendingRecs.length})
+                      </h2>
+                      <p className="text-xs text-gray-400">
+                        Review before updating your workout plan
+                      </p>
+                    </div>
+                  </div>
+                  <Link
+                    to="/plan"
+                    className="text-xs font-medium text-sky-400 hover:text-sky-300 inline-flex items-center gap-1"
+                  >
+                    <span>View in Plan</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+
+                <div className="space-y-2.5">
+                  {pendingRecs.slice(0, 2).map((rec) => {
+                    const sugg = rec.suggested_prescription || {};
+                    const isBusy = decidingRecId === rec.id;
+                    return (
+                      <div
+                        key={rec.id}
+                        className="rounded-xl border border-gray-800 bg-gray-950/70 p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <p className="text-sm font-semibold text-white">
+                            {rec.exercise_name}{' '}
+                            <span className="text-xs font-normal text-gray-400">({rec.day_name})</span>
+                          </p>
+                          <p className="text-xs text-gray-300">{rec.reason}</p>
+                          <p className="text-xs text-emerald-400 font-medium">
+                            Suggested: {sugg.sets}×{sugg.reps}
+                            {sugg.suggested_weight_kg != null ? ` @ ${sugg.suggested_weight_kg} kg` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={Boolean(decidingRecId)}
+                            onClick={() => handleRecommendationDecision(rec.id, 'accept')}
+                            className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-gray-950 cursor-pointer"
+                          >
+                            {isBusy ? 'Saving...' : 'Accept'}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(decidingRecId)}
+                            onClick={() => handleRecommendationDecision(rec.id, 'keep')}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 cursor-pointer"
+                          >
+                            Keep
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(decidingRecId)}
+                            onClick={() => handleRecommendationDecision(rec.id, 'reject')}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </motion.section>
+            )}
+
             {/* Today's Workout Card */}
             <motion.section
               variants={itemVariants}
@@ -992,6 +1098,110 @@ export default function Dashboard() {
                 </div>
               )}
             </motion.section>
+
+            {/* Quick Action Cards */}
+            <motion.section
+              variants={itemVariants}
+              className="bg-gray-900 border border-gray-800 rounded-xl p-5 sm:p-6 space-y-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                    <Utensils className="w-5 h-5 text-emerald-400" />
+                  </div>
+                  <h2 className="text-lg font-semibold text-white">Nutrition Target</h2>
+                </div>
+                <Link
+                  to="/nutrition"
+                  className="text-xs font-medium text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                >
+                  <span>Details</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+              {nutritionProfile ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-baseline justify-between bg-gray-800/60 border border-gray-800 rounded-xl px-3.5 py-2.5">
+                    <span className="text-xs text-gray-400">Daily Target (est.)</span>
+                    <span className="text-lg font-bold text-white">
+                      {Math.round(nutritionProfile.daily_calories || 0)} kcal
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div className="bg-gray-800/50 border border-gray-800 rounded-lg p-2">
+                      <span className="text-[11px] text-gray-400 block">Protein</span>
+                      <span className="text-sm font-semibold text-emerald-400">
+                        {Math.round(nutritionProfile.protein_g || 0)}g
+                      </span>
+                    </div>
+                    <div className="bg-gray-800/50 border border-gray-800 rounded-lg p-2">
+                      <span className="text-[11px] text-gray-400 block">Carbs</span>
+                      <span className="text-sm font-semibold text-amber-300">
+                        {Math.round(nutritionProfile.carbs_g || 0)}g
+                      </span>
+                    </div>
+                    <div className="bg-gray-800/50 border border-gray-800 rounded-lg p-2">
+                      <span className="text-[11px] text-gray-400 block">Fats</span>
+                      <span className="text-sm font-semibold text-sky-300">
+                        {Math.round(nutritionProfile.fats_g || 0)}g
+                      </span>
+                    </div>
+                  </div>
+                  {(nutritionProfile.bmr || nutritionProfile.tdee) && (
+                    <p className="text-[11px] text-gray-500">
+                      Est. BMR: {Math.round(nutritionProfile.bmr || 0)} · TDEE: {Math.round(nutritionProfile.tdee || 0)} kcal
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-gray-400">
+                  No nutrition targets saved yet.{' '}
+                  <Link to="/nutrition" className="text-emerald-400 hover:underline font-medium">
+                    Calculate targets
+                  </Link>
+                </p>
+              )}
+            </motion.section>
+
+            {/* Grounded Progress Highlights */}
+            {progressSummary?.analytics?.insights?.length > 0 && (
+              <motion.section
+                variants={itemVariants}
+                className="bg-gray-900 border border-gray-800 rounded-xl p-5 sm:p-6 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center">
+                      <TrendingUp className="w-5 h-5 text-emerald-400" />
+                    </div>
+                    <h2 className="text-lg font-semibold text-white">Progress Insights</h2>
+                  </div>
+                  <Link
+                    to="/progress"
+                    className="text-xs font-medium text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                  >
+                    <span>Explore</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </Link>
+                </div>
+                <div className="space-y-2">
+                  {progressSummary.analytics.insights.slice(0, 3).map((ins) => (
+                    <div
+                      key={ins.id}
+                      className="rounded-xl border border-gray-800 bg-gray-800/40 p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">{ins.title}</span>
+                        <span className="text-xs font-semibold text-emerald-400">
+                          {ins.metric_label}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-400 leading-relaxed">{ins.detail}</p>
+                    </div>
+                  ))}
+                </div>
+              </motion.section>
+            )}
 
             {/* Quick Action Cards */}
             <motion.section

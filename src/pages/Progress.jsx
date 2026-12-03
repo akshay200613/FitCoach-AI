@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
+import { formatShortDate, formatFullDate } from '../utils/date';
 
 const INITIAL_FORM_STATE = {
   weight_kg: '',
@@ -54,31 +55,6 @@ const BODY_LINE_SERIES = [
   { key: 'thigh_cm', name: 'Thigh (cm)', color: '#f97316' },
   { key: 'hip_cm', name: 'Hip (cm)', color: '#ec4899' },
 ];
-
-function parseDateSafe(value) {
-  if (!value) return null;
-  const normalized = typeof value === 'string' && !value.includes('T')
-    ? value.replace(' ', 'T') + 'Z'
-    : value;
-  const date = new Date(normalized);
-  return Number.isNaN(date.getTime()) ? new Date(value) : date;
-}
-
-function formatShortDate(value) {
-  const date = parseDateSafe(value);
-  if (!date || Number.isNaN(date.getTime())) return String(value || '');
-  return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
-
-function formatFullDate(value) {
-  const date = parseDateSafe(value);
-  if (!date || Number.isNaN(date.getTime())) return String(value || '');
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-  });
-}
 
 function getBmiCategory(bmi) {
   if (bmi == null || Number.isNaN(bmi)) return null;
@@ -850,6 +826,98 @@ export default function Progress() {
             })}
           </div>
         </motion.div>
+
+        {/* Grounded Progress Insights & Strength Trends */}
+        {summary?.analytics && (
+          <motion.div
+            initial={{ opacity: 0, y: 14 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4, delay: 0.27 }}
+            className="grid grid-cols-1 gap-6 lg:grid-cols-2"
+          >
+            <div className="rounded-xl border border-gray-800 bg-gray-900 p-5 space-y-3">
+              <div>
+                <h2 className="text-base font-semibold text-white">Progress Insights</h2>
+                <p className="text-xs text-gray-400">
+                  Derived directly from your logged measurements and completed workout history
+                </p>
+              </div>
+              <div className="space-y-2.5">
+                {(summary.analytics.insights || []).map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-xl border border-gray-800 bg-gray-950/60 p-3.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white">{item.title}</span>
+                      <span
+                        className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
+                          item.data_type === 'measured'
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                            : 'bg-gray-800 text-gray-300 border border-gray-700'
+                        }`}
+                      >
+                        {item.metric_label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-300 leading-relaxed">{item.detail}</p>
+                    <p className="text-[11px] text-gray-500">
+                      {item.data_type === 'measured' ? 'Measured' : 'Insufficient history'} · {item.period}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-gray-800 bg-gray-900 p-5 space-y-4">
+              <div>
+                <h2 className="text-base font-semibold text-white">Weekly Volume &amp; Personal Records</h2>
+                <p className="text-xs text-gray-400">
+                  Weighted sets only (unweighted or missing-weight sets are excluded from volume)
+                </p>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(summary.analytics.weekly_volume || []).map((w) => (
+                  <div key={w.week} className="rounded-lg border border-gray-800 bg-gray-950/60 p-2.5">
+                    <span className="text-[11px] text-gray-400 block">{w.week}</span>
+                    <span className="text-sm font-bold text-white block mt-0.5">
+                      {w.weighted_sets > 0 ? `${Math.round(w.volume_kg).toLocaleString()} kg` : '--'}
+                    </span>
+                    <span className="text-[10px] text-gray-500 block">
+                      {w.workouts} workout{w.workouts === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              {(summary.analytics.personal_records || []).length > 0 ? (
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-400">
+                    Top Recorded Sets (2+ weighted sessions)
+                  </h3>
+                  <div className="divide-y divide-gray-800 rounded-xl border border-gray-800 bg-gray-950/50">
+                    {summary.analytics.personal_records.slice(0, 4).map((pr) => (
+                      <div key={pr.exercise} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-medium text-white block">{pr.exercise}</span>
+                          <span className="text-[11px] text-gray-500">
+                            {formatFullDate(pr.achieved_on)} · {pr.sessions_logged} sessions
+                          </span>
+                        </div>
+                        <span className="font-semibold text-emerald-400">
+                          {pr.best_weight_kg} kg × {pr.reps}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-gray-500">
+                  Log weighted sets across at least 2 sessions per exercise to unlock strength trends and personal records.
+                </p>
+              )}
+            </div>
+          </motion.div>
+        )}
 
         {/* Measurement History List */}
         <motion.div

@@ -60,11 +60,11 @@ const DIET_PREFERENCES = [
 ];
 
 const DEFAULT_NOTES = [
-  'These are general estimates. Individual needs vary based on metabolism and activity level.',
+  'Calculated estimates use the Mifflin-St Jeor equation and your reported profile — they are not measured metabolic or nutritional intake data.',
   'Adjust portions based on how your body responds over 2-3 weeks.',
   'Prioritize whole, minimally processed foods when possible.',
   'Stay hydrated — drink water throughout the day.',
-  'This is general guidance, not a medical prescription. Consult a registered dietitian for specific dietary needs.',
+  'This is general educational guidance, not a medical prescription. Consult a registered dietitian for specific dietary needs.',
 ];
 
 const MACRO_COLORS = {
@@ -395,7 +395,7 @@ export default function Nutrition() {
                   {dailyCalories.toLocaleString()}
                   <span className="text-sm font-normal text-gray-400 ml-1.5">kcal</span>
                 </div>
-                <p className="text-xs text-gray-400 mt-1.5">Goal-adjusted daily calorie intake</p>
+                <p className="text-xs text-gray-400 mt-1.5">Estimated goal-adjusted daily intake</p>
               </div>
 
               <div className="bg-gray-900 border border-gray-800 rounded-2xl p-5">
@@ -408,15 +408,15 @@ export default function Nutrition() {
                   </div>
                 </div>
                 <div className="text-3xl font-bold text-white">
-                  {nutrition.bmr ? Math.round(Number(nutrition.bmr)).toLocaleString() : '—'}
-                  {nutrition.bmr && (
+                  {nutrition.bmr != null ? Math.round(Number(nutrition.bmr)).toLocaleString() : '—'}
+                  {nutrition.bmr != null && (
                     <span className="text-sm font-normal text-gray-400 ml-1.5">kcal</span>
                   )}
                 </div>
                 <p className="text-xs text-gray-400 mt-1.5">
-                  {nutrition.bmr
-                    ? 'Basal Metabolic Rate at rest'
-                    : 'Regenerate plan to display BMR'}
+                  {nutrition.bmr != null
+                    ? 'Estimated Basal Metabolic Rate at rest'
+                    : 'Not recorded on legacy plan'}
                 </p>
               </div>
 
@@ -430,15 +430,15 @@ export default function Nutrition() {
                   </div>
                 </div>
                 <div className="text-3xl font-bold text-white">
-                  {nutrition.tdee ? Math.round(Number(nutrition.tdee)).toLocaleString() : '—'}
-                  {nutrition.tdee && (
+                  {nutrition.tdee != null ? Math.round(Number(nutrition.tdee)).toLocaleString() : '—'}
+                  {nutrition.tdee != null && (
                     <span className="text-sm font-normal text-gray-400 ml-1.5">kcal</span>
                   )}
                 </div>
                 <p className="text-xs text-gray-400 mt-1.5">
-                  {nutrition.tdee
-                    ? 'Total Daily Energy Expenditure'
-                    : 'Regenerate plan to display TDEE'}
+                  {nutrition.tdee != null
+                    ? 'Estimated Total Daily Energy Expenditure'
+                    : 'Not recorded on legacy plan'}
                 </p>
               </div>
             </motion.section>

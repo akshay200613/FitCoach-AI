@@ -1,30 +1,49 @@
 from __future__ import annotations
+import re
 import uuid
+import logging
 from fastapi import APIRouter, HTTPException, Depends, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from database import get_connection, log_activity
 from auth import hash_password, verify_password, create_access_token, get_current_user, is_user_admin, get_admin_emails
 
+logger = logging.getLogger("fitcoach.auth_routes")
+
+_EMAIL_REGEX = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
+
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+
 class RegisterRequest(BaseModel):
-    email: str
-    password: str
-    full_name: str
+    email: str = Field(..., min_length=3, max_length=254)
+    password: str = Field(..., min_length=6, max_length=128)
+    full_name: str = Field(..., min_length=2, max_length=100)
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        clean = v.strip().lower()
+        if not _EMAIL_REGEX.match(clean):
+            raise ValueError("Valid email address is required")
+        return clean
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        clean = v.strip()
+        if len(clean) < 2:
+            raise ValueError("Full name must be at least 2 characters")
+        return clean
+
 
 class LoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=1, max_length=254)
+    password: str = Field(..., min_length=1, max_length=256)
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
 def register(body: RegisterRequest):
-    if not body.email or not body.password or not body.full_name:
-        raise HTTPException(status_code=400, detail="Email, password, and full name are required")
-    if "@" not in body.email:
-        raise HTTPException(status_code=400, detail="Valid email address is required")
-
-    clean_email = body.email.lower().strip()
-    clean_name = body.full_name.strip()
+    clean_email = body.email
+    clean_name = body.full_name
 
     conn = get_connection()
     try:
@@ -113,9 +132,12 @@ def login(body: LoginRequest):
         }
     except HTTPException:
         raise
-    except Exception as exc:
-        print(f"Login error: {type(exc).__name__}: {exc}")
-        raise HTTPException(status_code=503, detail=f"Unable to sign in right now: {str(exc)}")
+    except Exception:
+        logger.exception("Customer login failed due to an unexpected error")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Service temporarily unavailable. Please try again later.",
+        )
     finally:
         if conn is not None:
             conn.close()
@@ -166,7 +188,7 @@ def delete_account(current_user: dict = Depends(get_current_user)):
             conn.execute("DELETE FROM health_profiles WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM user_profiles WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
-        log_activity(None, "ACCOUNT_DELETED", "auth", f"Deleted account ({user_email})", user_email, user_name)
+        log_activity(None, "ACCOUNT_DELETED", "auth", f"Deleted account ({user_email})", user_email, user_name, conn=conn)
         return {"message": "Account deleted successfully"}
     finally:
         conn.close()

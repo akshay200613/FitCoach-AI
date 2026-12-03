@@ -1,44 +1,170 @@
 from __future__ import annotations
+import re
 import uuid
 import json
-from typing import Any
 from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from database import get_connection, log_activity
 from auth import get_current_user
 
 router = APIRouter(prefix="/onboarding", tags=["onboarding"])
 
+_PURE_NUMBER_RE = re.compile(r"^\s*-?\d+(?:\.\d+)?\s*$")
+
+
+def _reject_bool(v):
+    if isinstance(v, bool):
+        raise ValueError("Numeric value cannot be a boolean")
+    return v
+
+
+def _validate_duration_text(v: str | None) -> str | None:
+    if v is None:
+        return None
+    text = v.strip()
+    if not text:
+        return None
+    if text.startswith("-"):
+        raise ValueError("Workout duration cannot be negative")
+    if _PURE_NUMBER_RE.match(text):
+        num = float(text)
+        if num <= 0 or num > 300:
+            raise ValueError("Workout duration must be between 1 and 300 minutes")
+    return text
+
+
 class ProfileRequest(BaseModel):
-    full_name: str | None = None
-    age: int | None = None
-    gender: str | None = None
-    height_cm: float | None = None
-    current_weight_kg: float | None = None
-    target_weight_kg: float | None = None
+    full_name: str | None = Field(default=None, max_length=100)
+    age: int | None = Field(default=None, ge=13, le=120)
+    gender: str | None = Field(default=None, max_length=50)
+    height_cm: float | None = Field(default=None, ge=50, le=300)
+    current_weight_kg: float | None = Field(default=None, ge=20, le=500)
+    target_weight_kg: float | None = Field(default=None, ge=20, le=500)
+
+    @field_validator("age", "height_cm", "current_weight_kg", "target_weight_kg", mode="before")
+    @classmethod
+    def check_not_bool(cls, v):
+        return _reject_bool(v)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            return None
+        if len(clean) < 2:
+            raise ValueError("Full name must be at least 2 characters")
+        return clean
+
 
 class HealthRequest(BaseModel):
-    medical_conditions: str | None = ""
-    injuries: str | None = ""
-    joint_pain: str | None = ""
-    exercises_to_avoid: str | None = ""
+    medical_conditions: str | None = Field(default="", max_length=1000)
+    injuries: str | None = Field(default="", max_length=1000)
+    joint_pain: str | None = Field(default="", max_length=1000)
+    exercises_to_avoid: str | None = Field(default="", max_length=1000)
     physically_active: int | bool | None = 0
-    additional_info: str | None = ""
+    additional_info: str | None = Field(default="", max_length=1000)
+
 
 class ExperienceRequest(BaseModel):
-    fitness_experience: str | None = None
-    exercise_duration: str | None = None
+    fitness_experience: str | None = Field(default=None, max_length=50)
+    exercise_duration: str | None = Field(default=None, max_length=64)
+
+    @field_validator("exercise_duration")
+    @classmethod
+    def validate_exercise_duration(cls, v: str | None) -> str | None:
+        return _validate_duration_text(v)
+
 
 class PreferencesRequest(BaseModel):
-    workout_location: str | None = None
-    workout_days_per_week: int | None = None
-    workout_duration: str | None = None
-    available_equipment: list[str] | None = []
+    workout_location: str | None = Field(default=None, max_length=100)
+    workout_days_per_week: int | None = Field(default=None, ge=1, le=7)
+    workout_duration: str | None = Field(default=None, max_length=64)
+    available_equipment: list[str] | None = Field(default_factory=list, max_length=50)
+
+    @field_validator("workout_days_per_week", mode="before")
+    @classmethod
+    def check_days_not_bool(cls, v):
+        return _reject_bool(v)
+
+    @field_validator("workout_duration")
+    @classmethod
+    def validate_workout_duration(cls, v: str | None) -> str | None:
+        return _validate_duration_text(v)
+
 
 class GoalsRequest(BaseModel):
-    primary_goal: str
-    secondary_goal: str | None = None
-    target_timeline: str | None = None
+    primary_goal: str = Field(..., min_length=1, max_length=100)
+    secondary_goal: str | None = Field(default=None, max_length=100)
+    target_timeline: str | None = Field(default=None, max_length=64)
+
+
+class UpdateProfileRequest(BaseModel):
+    full_name: str | None = Field(default=None, max_length=100)
+    age: int | None = Field(default=None, ge=13, le=120)
+    gender: str | None = Field(default=None, max_length=50)
+    height_cm: float | None = Field(default=None, ge=50, le=300)
+    current_weight_kg: float | None = Field(default=None, ge=20, le=500)
+    target_weight_kg: float | None = Field(default=None, ge=20, le=500)
+    fitness_experience: str | None = Field(default=None, max_length=50)
+    exercise_duration: str | None = Field(default=None, max_length=64)
+    workout_location: str | None = Field(default=None, max_length=100)
+    workout_days_per_week: int | None = Field(default=None, ge=1, le=7)
+    workout_duration: str | None = Field(default=None, max_length=64)
+    available_equipment: list[str] | str | None = None
+
+    @field_validator(
+        "age",
+        "height_cm",
+        "current_weight_kg",
+        "target_weight_kg",
+        "workout_days_per_week",
+        mode="before",
+    )
+    @classmethod
+    def check_numeric_not_bool(cls, v):
+        return _reject_bool(v)
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        clean = v.strip()
+        if not clean:
+            return None
+        if len(clean) < 2:
+            raise ValueError("Full name must be at least 2 characters")
+        return clean
+
+    @field_validator("workout_duration", "exercise_duration")
+    @classmethod
+    def validate_durations(cls, v: str | None) -> str | None:
+        return _validate_duration_text(v)
+
+    @field_validator("available_equipment")
+    @classmethod
+    def validate_equipment(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, list):
+            if len(v) > 50:
+                raise ValueError("Too many equipment items")
+            cleaned = []
+            for item in v:
+                if not isinstance(item, str):
+                    raise ValueError("Equipment items must be strings")
+                stripped = item.strip()
+                if stripped:
+                    cleaned.append(stripped[:100])
+            return cleaned
+        if isinstance(v, str):
+            if len(v) > 1000:
+                raise ValueError("Equipment field is too long")
+            return v
+        raise ValueError("available_equipment must be a list of strings or a JSON string")
 
 @router.post("/profile")
 def save_profile(body: ProfileRequest, current_user: dict = Depends(get_current_user)):
@@ -70,7 +196,7 @@ def save_profile(body: ProfileRequest, current_user: dict = Depends(get_current_
                        VALUES (?,?,?,?,?,?,?,?)""",
                     (str(uuid.uuid4()), user_id, body.age, body.gender, body.height_cm, body.current_weight_kg, body.target_weight_kg, bmi),
                 )
-        log_activity(user_id, "PROFILE_SAVED", "onboarding", f"Saved personal metrics (BMI: {bmi})")
+        log_activity(user_id, "PROFILE_SAVED", "onboarding", f"Saved personal metrics (BMI: {bmi})", conn=conn)
         return {"message": "Profile saved", "bmi": bmi}
     finally:
         conn.close()
@@ -96,7 +222,7 @@ def save_health(body: HealthRequest, current_user: dict = Depends(get_current_us
                        VALUES (?,?,?,?,?,?,?,?)""",
                     (str(uuid.uuid4()), user_id, body.medical_conditions or "", body.injuries or "", body.joint_pain or "", body.exercises_to_avoid or "", active_int, body.additional_info or ""),
                 )
-        log_activity(user_id, "HEALTH_UPDATED", "onboarding", "Updated health & injury assessment")
+        log_activity(user_id, "HEALTH_UPDATED", "onboarding", "Updated health & injury assessment", conn=conn)
         return {"message": "Health profile saved"}
     finally:
         conn.close()
@@ -118,7 +244,7 @@ def save_experience(body: ExperienceRequest, current_user: dict = Depends(get_cu
                     "INSERT INTO user_profiles (id, user_id, fitness_experience, exercise_duration) VALUES (?,?,?,?)",
                     (str(uuid.uuid4()), user_id, body.fitness_experience, body.exercise_duration),
                 )
-        log_activity(user_id, "EXPERIENCE_UPDATED", "onboarding", f"Set fitness experience: {body.fitness_experience}")
+        log_activity(user_id, "EXPERIENCE_UPDATED", "onboarding", f"Set fitness experience: {body.fitness_experience}", conn=conn)
         return {"message": "Experience saved"}
     finally:
         conn.close()
@@ -141,7 +267,7 @@ def save_preferences(body: PreferencesRequest, current_user: dict = Depends(get_
                     "INSERT INTO user_profiles (id, user_id, workout_location, workout_days_per_week, workout_duration, available_equipment) VALUES (?,?,?,?,?,?)",
                     (str(uuid.uuid4()), user_id, body.workout_location, body.workout_days_per_week, body.workout_duration, eq_json),
                 )
-        log_activity(user_id, "PREFERENCES_UPDATED", "onboarding", f"{body.workout_days_per_week} days/wk at {body.workout_location}")
+        log_activity(user_id, "PREFERENCES_UPDATED", "onboarding", f"{body.workout_days_per_week} days/wk at {body.workout_location}", conn=conn)
         return {"message": "Preferences saved"}
     finally:
         conn.close()
@@ -164,7 +290,7 @@ def save_goals(body: GoalsRequest, current_user: dict = Depends(get_current_user
                     (str(uuid.uuid4()), user_id, body.primary_goal, body.secondary_goal, body.target_timeline),
                 )
             conn.execute("UPDATE users SET onboarding_completed = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?", (user_id,))
-        log_activity(user_id, "GOALS_UPDATED", "onboarding", f"Primary goal: {body.primary_goal}")
+        log_activity(user_id, "GOALS_UPDATED", "onboarding", f"Primary goal: {body.primary_goal}", conn=conn)
         return {"message": "Goals saved"}
     finally:
         conn.close()
@@ -187,8 +313,9 @@ def get_onboarding_data(current_user: dict = Depends(get_current_user)):
         conn.close()
 
 @router.put("/profile")
-def update_profile(fields: dict[str, Any], current_user: dict = Depends(get_current_user)):
+def update_profile(body: UpdateProfileRequest, current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    fields = body.model_dump(exclude_unset=True)
     conn = get_connection()
     try:
         profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()
@@ -219,7 +346,7 @@ def update_profile(fields: dict[str, Any], current_user: dict = Depends(get_curr
                     updates.append(f"{key}=?")
                     values.append(fields[key])
 
-            if 'available_equipment' in fields:
+            if 'available_equipment' in fields and fields['available_equipment'] is not None:
                 updates.append("available_equipment=?")
                 val = fields['available_equipment']
                 values.append(json.dumps(val) if not isinstance(val, str) else val)
@@ -237,7 +364,7 @@ def update_profile(fields: dict[str, Any], current_user: dict = Depends(get_curr
                 values.append(user_id)
                 conn.execute(f"UPDATE user_profiles SET {', '.join(updates)} WHERE user_id=?", tuple(values))
 
-        log_activity(user_id, "PROFILE_UPDATED", "profile", f"Updated profile fields: {', '.join(fields.keys())}")
+        log_activity(user_id, "PROFILE_UPDATED", "profile", f"Updated profile fields: {', '.join(fields.keys())}", conn=conn)
         return {"message": "Profile updated"}
     finally:
         conn.close()

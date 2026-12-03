@@ -1,5 +1,6 @@
 import os
 import sys
+import logging
 import datetime
 from pathlib import Path
 from dotenv import load_dotenv
@@ -21,19 +22,55 @@ from fastapi.exceptions import RequestValidationError
 from database import get_postgres_url, init_db, get_last_db_error
 from routes import auth_routes, onboarding_routes, workout_routes, progress_routes, ai_routes, admin_routes
 
+logger = logging.getLogger("fitcoach.api")
+
+_DEFAULT_DEV_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+
+
+def get_allowed_origins() -> list[str]:
+    """Build explicit CORS allowed origins from ALLOWED_ORIGINS and Vercel host env vars."""
+    raw = (os.environ.get("ALLOWED_ORIGINS") or "").strip()
+    origins: list[str] = []
+    if raw:
+        for item in raw.split(","):
+            origin = item.strip().rstrip("/")
+            if origin and origin != "*":
+                origins.append(origin)
+        if origins:
+            return list(dict.fromkeys(origins))
+
+    origins.extend(_DEFAULT_DEV_ORIGINS)
+    deployed_default = "https://fit-coach-ai-avvo.vercel.app"
+    origins.append(deployed_default)
+
+    for env_key in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+        host = (os.environ.get(env_key) or "").strip().rstrip("/")
+        if host:
+            if not host.startswith(("http://", "https://")):
+                host = f"https://{host}"
+            origins.append(host)
+
+    return list(dict.fromkeys(origins))
+
+
 app = FastAPI(
     title="FitCoach AI API",
     description="FastAPI Backend for FitCoach AI",
     version="2.0.0",
 )
 
-# Enable CORS for all origins (supports both Vercel domain and localhost)
+# Restrict CORS to configured frontend origins; auth uses Bearer tokens (no cross-site cookies)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=get_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 @app.exception_handler(HTTPException)
@@ -46,20 +83,35 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     errors = exc.errors()
-    msg = errors[0].get("msg", "Invalid request data") if errors else "Invalid request data"
+    sanitized_errors = [
+        {
+            "loc": err.get("loc", []),
+            "msg": err.get("msg", "Invalid value"),
+            "type": err.get("type", "value_error"),
+        }
+        for err in errors
+    ]
+    if sanitized_errors:
+        first = sanitized_errors[0]
+        loc_parts = [str(p) for p in first.get("loc", []) if p != "body"]
+        field_prefix = f"{'.'.join(loc_parts)}: " if loc_parts else ""
+        msg = f"{field_prefix}{first.get('msg', 'Invalid request data')}"
+    else:
+        msg = "Invalid request data"
     return JSONResponse(
         status_code=422,
-        content={"error": msg, "detail": errors},
+        content={"error": msg, "detail": sanitized_errors},
     )
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    import traceback
-    traceback.print_exc()
-    err_str = str(exc) or "Internal server error"
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
     return JSONResponse(
         status_code=500,
-        content={"error": err_str, "detail": err_str},
+        content={
+            "error": "Internal server error",
+            "detail": "Internal server error",
+        },
     )
 
 # API Router with /api prefix (matches frontend fetch calls)
@@ -69,12 +121,14 @@ api_router = APIRouter(prefix="/api")
 def api_health():
     init_db(raise_on_error=False)
     err = get_last_db_error()
+    if err:
+        logger.error("Health check degraded: %s", err)
     return {
         "status": "OK" if not err else "DEGRADED",
         "framework": "FastAPI",
         "database": "postgresql" if get_postgres_url() else "sqlite",
         "db_connected": err is None,
-        "db_error": err,
+        "db_error": "Database connection unavailable" if err else None,
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
     }
 
