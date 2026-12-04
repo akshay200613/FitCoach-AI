@@ -2,10 +2,11 @@ from __future__ import annotations
 import re
 import uuid
 import logging
-from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel, Field, field_validator
 from database import get_connection, log_activity
 from auth import hash_password, verify_password, create_access_token, get_current_user, is_user_admin, get_admin_emails
+from rate_limit import enforce_rate_limit
 
 logger = logging.getLogger("fitcoach.auth_routes")
 
@@ -41,7 +42,8 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
 
 @router.post("/register", status_code=status.HTTP_201_CREATED)
-def register(body: RegisterRequest):
+def register(body: RegisterRequest, request: Request):
+    enforce_rate_limit(request, "auth_register")
     clean_email = body.email
     clean_name = body.full_name
 
@@ -93,7 +95,8 @@ def register(body: RegisterRequest):
         conn.close()
 
 @router.post("/login")
-def login(body: LoginRequest):
+def login(body: LoginRequest, request: Request):
+    enforce_rate_limit(request, "auth_login")
     clean_email = (body.email or "").lower().strip()
     if not clean_email or not body.password:
         raise HTTPException(status_code=400, detail="Email and password are required")
@@ -178,6 +181,7 @@ def delete_account(current_user: dict = Depends(get_current_user)):
     conn = get_connection()
     try:
         with conn:
+            conn.execute("DELETE FROM workout_recommendations WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM completed_sets WHERE session_id IN (SELECT id FROM workout_sessions WHERE user_id = ?)", (user_id,))
             conn.execute("DELETE FROM workout_sessions WHERE user_id = ?", (user_id,))
             conn.execute("DELETE FROM workout_plans WHERE user_id = ?", (user_id,))

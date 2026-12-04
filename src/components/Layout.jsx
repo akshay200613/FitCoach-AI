@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
@@ -41,6 +41,18 @@ export default function Layout() {
   const isMoreRouteActive = moreItems.some((item) =>
     location.pathname.startsWith(item.to)
   );
+  const isCoachRoute = location.pathname.startsWith('/coach');
+
+  useEffect(() => {
+    if (!moreOpen) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setMoreOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [moreOpen]);
 
   const handleLogout = () => {
     setMoreOpen(false);
@@ -50,6 +62,12 @@ export default function Layout() {
 
   return (
     <div className="min-h-screen bg-gray-950 text-gray-100">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:px-4 focus:py-2 focus:rounded-lg focus:bg-emerald-500 focus:text-gray-950 focus:font-semibold"
+      >
+        Skip to main content
+      </a>
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col fixed inset-y-0 left-0 z-30 w-64 bg-gray-900 border-r border-gray-800">
         {/* Logo */}
@@ -128,6 +146,10 @@ export default function Layout() {
 
             {/* Slide-up Sheet */}
             <motion.div
+              id="mobile-more-drawer"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Additional navigation options"
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
@@ -266,6 +288,9 @@ export default function Layout() {
         <button
           type="button"
           onClick={() => setMoreOpen((prev) => !prev)}
+          aria-expanded={moreOpen}
+          aria-controls="mobile-more-drawer"
+          aria-label={moreOpen ? 'Close more menu' : 'Open more menu'}
           className={`flex flex-col items-center justify-center gap-1 px-2 py-1 text-xs font-medium transition-colors cursor-pointer ${
             moreOpen || isMoreRouteActive
               ? 'text-emerald-400'
@@ -278,8 +303,12 @@ export default function Layout() {
       </nav>
 
       {/* Main Content */}
-      <main className="lg:ml-64 pb-20 lg:pb-0 min-h-screen bg-gray-950">
-        <div className="p-4 lg:p-8 max-w-7xl mx-auto">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="lg:ml-64 pb-16 lg:pb-0 min-h-screen bg-gray-950 focus:outline-none"
+      >
+        <div className={isCoachRoute ? 'w-full h-full' : 'p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto'}>
           <Outlet />
         </div>
       </main>

@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, memo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Bot, Send, Trash2, Sparkles, User, MessageSquare } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
+import { formatTimeOnly } from '../utils/date';
 
 const SUGGESTIONS = [
   'What if I miss a workout?',
@@ -13,19 +14,45 @@ const SUGGESTIONS = [
   'Diet advice for my goals',
 ];
 
-function formatMessageTime(timestamp) {
-  if (!timestamp) return '';
-  let date;
-  if (timestamp instanceof Date) {
-    date = timestamp;
-  } else if (typeof timestamp === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(timestamp)) {
-    date = new Date(timestamp.replace(' ', 'T') + 'Z');
-  } else {
-    date = new Date(timestamp);
-  }
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
+const ChatMessageBubble = memo(function ChatMessageBubble({ msg }) {
+  const isUser = msg.role === 'user';
+  const timeLabel = formatTimeOnly(msg.created_at);
+
+  return (
+    <div className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}>
+      {!isUser && (
+        <div className="w-8 h-8 rounded-full bg-gray-800 border border-emerald-500/30 flex items-center justify-center shrink-0 mb-1 shadow-sm">
+          <Bot className="w-4 h-4 text-emerald-400" />
+        </div>
+      )}
+
+      <div
+        className={`flex flex-col max-w-[82%] sm:max-w-[72%] ${
+          isUser ? 'items-end' : 'items-start'
+        }`}
+      >
+        <div
+          className={`px-4 py-3 text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-md ${
+            isUser
+              ? 'bg-emerald-600 text-white rounded-2xl rounded-br-md shadow-emerald-950/30'
+              : 'bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md border border-gray-700/60 shadow-black/20'
+          }`}
+        >
+          {msg.content}
+        </div>
+        {timeLabel && (
+          <span className="mt-1 px-1 text-[11px] text-gray-500">{timeLabel}</span>
+        )}
+      </div>
+
+      {isUser && (
+        <div className="w-8 h-8 rounded-full bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center shrink-0 mb-1">
+          <User className="w-4 h-4 text-emerald-400" />
+        </div>
+      )}
+    </div>
+  );
+});
 
 export default function AICoach() {
   const { user } = useAuth();
@@ -44,14 +71,13 @@ export default function AICoach() {
   };
 
   useEffect(() => {
-    let isMounted = true;
+    const controller = new AbortController();
 
     async function fetchHistory() {
       try {
         setHistoryLoading(true);
         setError('');
-        const data = await api.getAIHistory();
-        if (!isMounted) return;
+        const data = await api.getAIHistory({ signal: controller.signal });
         const conversations = Array.isArray(data?.conversations) ? data.conversations : [];
         setMessages(
           conversations.map((msg, idx) => ({
@@ -62,16 +88,16 @@ export default function AICoach() {
           }))
         );
       } catch (err) {
-        if (!isMounted) return;
+        if (isAbortError(err)) return;
         setError(err.message || 'Failed to load conversation history.');
       } finally {
-        if (isMounted) setHistoryLoading(false);
+        if (!controller.signal.aborted) setHistoryLoading(false);
       }
     }
 
     fetchHistory();
     return () => {
-      isMounted = false;
+      controller.abort();
     };
   }, []);
 
@@ -141,7 +167,7 @@ export default function AICoach() {
   const firstName = user?.full_name?.split(' ')[0];
 
   return (
-    <div className="flex flex-col h-[calc(100dvh-4rem)] w-full bg-gray-950 text-gray-100">
+    <div className="flex flex-col h-[calc(100dvh-4rem)] lg:h-dvh w-full bg-gray-950 text-gray-100">
       {/* Header */}
       <header className="shrink-0 bg-gray-900/90 backdrop-blur-md border-b border-gray-800 px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -197,7 +223,12 @@ export default function AICoach() {
       </AnimatePresence>
 
       {/* Scrollable Messages Area */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-4">
+      <div
+        className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 space-y-4"
+        role="log"
+        aria-live="polite"
+        aria-label="Conversation messages"
+      >
         {historyLoading ? (
           <div className="h-full flex flex-col items-center justify-center gap-3 text-gray-400">
             <div className="w-10 h-10 rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin" />
@@ -225,55 +256,11 @@ export default function AICoach() {
             </div>
           </motion.div>
         ) : (
-          <AnimatePresence initial={false}>
-            {messages.map((msg) => {
-              const isUser = msg.role === 'user';
-              const timeLabel = formatMessageTime(msg.created_at);
-
-              return (
-                <motion.div
-                  key={msg.id}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.22, ease: 'easeOut' }}
-                  className={`flex items-end gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
-                >
-                  {!isUser && (
-                    <div className="w-8 h-8 rounded-full bg-gray-800 border border-emerald-500/30 flex items-center justify-center shrink-0 mb-1 shadow-sm">
-                      <Bot className="w-4 h-4 text-emerald-400" />
-                    </div>
-                  )}
-
-                  <div
-                    className={`flex flex-col max-w-[82%] sm:max-w-[72%] ${
-                      isUser ? 'items-end' : 'items-start'
-                    }`}
-                  >
-                    <div
-                      className={`px-4 py-3 text-sm sm:text-[15px] leading-relaxed whitespace-pre-wrap break-words shadow-md ${
-                        isUser
-                          ? 'bg-emerald-600 text-white rounded-2xl rounded-br-md shadow-emerald-950/30'
-                          : 'bg-gray-800 text-gray-100 rounded-2xl rounded-bl-md border border-gray-700/60 shadow-black/20'
-                      }`}
-                    >
-                      {msg.content}
-                    </div>
-                    {timeLabel && (
-                      <span className="mt-1 px-1 text-[11px] text-gray-500">
-                        {timeLabel}
-                      </span>
-                    )}
-                  </div>
-
-                  {isUser && (
-                    <div className="w-8 h-8 rounded-full bg-emerald-600/20 border border-emerald-500/30 flex items-center justify-center shrink-0 mb-1">
-                      <User className="w-4 h-4 text-emerald-400" />
-                    </div>
-                  )}
-                </motion.div>
-              );
-            })}
-          </AnimatePresence>
+          <div className="space-y-4">
+            {messages.map((msg) => (
+              <ChatMessageBubble key={msg.id} msg={msg} />
+            ))}
+          </div>
         )}
 
         {/* Loading indicator when waiting for AI response */}

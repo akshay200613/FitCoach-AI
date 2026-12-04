@@ -476,12 +476,31 @@ def _migration_005_workout_recommendations(conn: DBConnectionWrapper, is_postgre
     )
 
 
+def _migration_006_rate_limits(conn: DBConnectionWrapper, is_postgres: bool) -> None:
+    """Create shared rate_limits table for serverless-compatible throttling across Vercel instances."""
+    ts_type = "TIMESTAMP" if is_postgres else "DATETIME"
+    conn.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            bucket_key TEXT PRIMARY KEY,
+            window_start INTEGER NOT NULL,
+            request_count INTEGER NOT NULL,
+            updated_at {ts_type} DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_rate_limits_window_start ON rate_limits(window_start)"
+    )
+
+
 MIGRATIONS = [
     (1, "initial_schema", _migration_001_initial_schema),
     (2, "add_users_role", _migration_002_add_users_role),
     (3, "add_nutrition_bmr_tdee", _migration_003_add_nutrition_bmr_tdee),
     (4, "completed_sets_uniqueness", _migration_004_completed_sets_uniqueness),
     (5, "workout_recommendations", _migration_005_workout_recommendations),
+    (6, "rate_limits", _migration_006_rate_limits),
 ]
 
 

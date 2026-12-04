@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, memo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LineChart,
@@ -25,9 +25,9 @@ import {
   Activity,
   X,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
-import { formatShortDate, formatFullDate } from '../utils/date';
+import { formatFullDate, disambiguateDateLabels } from '../utils/date';
 
 const INITIAL_FORM_STATE = {
   weight_kg: '',
@@ -97,7 +97,7 @@ function buildWeeklyWorkouts(weeklyCompletion = []) {
   return buckets;
 }
 
-function DarkChartTooltip({ active, payload, label, valueSuffix = '', showRange = false }) {
+const DarkChartTooltip = memo(function DarkChartTooltip({ active, payload, label, valueSuffix = '', showRange = false }) {
   if (!active || !payload || payload.length === 0) return null;
 
   const firstItem = payload[0]?.payload;
@@ -124,7 +124,7 @@ function DarkChartTooltip({ active, payload, label, valueSuffix = '', showRange 
       </div>
     </div>
   );
-}
+});
 
 export default function Progress() {
   const { user } = useAuth();
@@ -138,10 +138,10 @@ export default function Progress() {
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
 
-  const loadProgressData = useCallback(async () => {
+  const loadProgressData = useCallback(async (signal) => {
     const [measurementsRes, summaryRes] = await Promise.all([
-      api.getMeasurements(),
-      api.getProgressSummary(),
+      api.getMeasurements({ signal }),
+      api.getProgressSummary({ signal }),
     ]);
     return {
       measurements: measurementsRes?.measurements || [],
@@ -156,6 +156,7 @@ export default function Progress() {
       setMeasurements(data.measurements);
       setSummary(data.summary);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err.message || 'Failed to load progress data.');
     } finally {
       setLoading(false);
@@ -163,23 +164,23 @@ export default function Progress() {
   }, [loadProgressData]);
 
   useEffect(() => {
-    let active = true;
-    loadProgressData()
+    const controller = new AbortController();
+    loadProgressData(controller.signal)
       .then((data) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         setError('');
         setMeasurements(data.measurements);
         setSummary(data.summary);
       })
       .catch((err) => {
-        if (!active) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err.message || 'Failed to load progress data.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [loadProgressData]);
 
@@ -241,35 +242,31 @@ export default function Progress() {
     }
   };
 
-  const weightChartData = useMemo(
-    () =>
-      measurements
-        .filter((m) => m.weight_kg != null)
-        .map((m) => ({
-          date: formatShortDate(m.measured_at),
-          fullDate: formatFullDate(m.measured_at),
-          weight_kg: Number(m.weight_kg),
-        })),
-    [measurements]
-  );
+  const weightChartData = useMemo(() => {
+    const filtered = measurements.filter((m) => m.weight_kg != null);
+    const labels = disambiguateDateLabels(filtered, (m) => m.measured_at);
+    return filtered.map((m, idx) => ({
+      date: labels[idx],
+      fullDate: formatFullDate(m.measured_at),
+      weight_kg: Number(m.weight_kg),
+    }));
+  }, [measurements]);
 
-  const bodyChartData = useMemo(
-    () =>
-      measurements
-        .filter((m) =>
-          BODY_LINE_SERIES.some((series) => m[series.key] != null)
-        )
-        .map((m) => ({
-          date: formatShortDate(m.measured_at),
-          fullDate: formatFullDate(m.measured_at),
-          waist_cm: m.waist_cm != null ? Number(m.waist_cm) : null,
-          chest_cm: m.chest_cm != null ? Number(m.chest_cm) : null,
-          arm_cm: m.arm_cm != null ? Number(m.arm_cm) : null,
-          thigh_cm: m.thigh_cm != null ? Number(m.thigh_cm) : null,
-          hip_cm: m.hip_cm != null ? Number(m.hip_cm) : null,
-        })),
-    [measurements]
-  );
+  const bodyChartData = useMemo(() => {
+    const filtered = measurements.filter((m) =>
+      BODY_LINE_SERIES.some((series) => m[series.key] != null)
+    );
+    const labels = disambiguateDateLabels(filtered, (m) => m.measured_at);
+    return filtered.map((m, idx) => ({
+      date: labels[idx],
+      fullDate: formatFullDate(m.measured_at),
+      waist_cm: m.waist_cm != null ? Number(m.waist_cm) : null,
+      chest_cm: m.chest_cm != null ? Number(m.chest_cm) : null,
+      arm_cm: m.arm_cm != null ? Number(m.arm_cm) : null,
+      thigh_cm: m.thigh_cm != null ? Number(m.thigh_cm) : null,
+      hip_cm: m.hip_cm != null ? Number(m.hip_cm) : null,
+    }));
+  }, [measurements]);
 
   const weeklyWorkoutData = useMemo(
     () => buildWeeklyWorkouts(summary?.weekly_completion || []),
@@ -332,7 +329,7 @@ export default function Progress() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 flex items-center justify-center p-6">
+      <div className="min-h-[60vh] flex items-center justify-center p-6" role="status" aria-label="Loading progress">
         <div className="flex flex-col items-center gap-3">
           <div className="h-10 w-10 animate-spin rounded-full border-2 border-gray-800 border-t-emerald-500" />
           <p className="text-sm text-gray-400">Loading your progress...</p>
@@ -342,8 +339,8 @@ export default function Progress() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto max-w-7xl space-y-6">
+    <div>
+      <div className="space-y-6">
         {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: -12 }}
@@ -607,7 +604,10 @@ export default function Progress() {
             </div>
 
             {weightChartData.length > 0 ? (
-              <div className="h-72 w-full">
+              <div className="h-72 w-full" role="region" aria-label="Weight progress chart">
+                <p className="sr-only">
+                  Weight measurements across {weightChartData.length} logged entries, latest weight {currentWeight ?? 'not set'} kg.
+                </p>
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={weightChartData} margin={{ top: 10, right: 12, left: -12, bottom: 0 }}>
                     <defs>
@@ -671,7 +671,10 @@ export default function Progress() {
               <Activity className="h-4 w-4 text-emerald-400" />
             </div>
 
-            <div className="h-72 w-full">
+            <div className="h-72 w-full" role="region" aria-label="Weekly workout consistency chart">
+              <p className="sr-only">
+                Weekly workouts completed over the past four weeks: {weeklyWorkoutData.map((w) => `${w.week}: ${w.workouts}`).join(', ')}.
+              </p>
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={weeklyWorkoutData} margin={{ top: 10, right: 8, left: -20, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#1f2937" vertical={false} />

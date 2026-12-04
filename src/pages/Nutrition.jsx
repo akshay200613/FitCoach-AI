@@ -9,7 +9,7 @@ import {
   RefreshCw,
   Info,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
 
 const DIET_PREFERENCES = [
@@ -95,13 +95,13 @@ export default function Nutrition() {
   const [error, setError] = useState('');
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
 
     async function fetchExistingNutrition() {
       try {
         setError('');
-        const data = await api.getNutrition();
-        if (!active) return;
+        const data = await api.getNutrition({ signal: controller.signal });
+        if (controller.signal.aborted) return;
 
         if (data?.nutrition) {
           setNutrition(data.nutrition);
@@ -110,10 +110,10 @@ export default function Nutrition() {
           }
         }
       } catch (err) {
-        if (!active) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err.message || 'Failed to load nutrition profile.');
       } finally {
-        if (active) {
+        if (!controller.signal.aborted) {
           setInitialLoading(false);
         }
       }
@@ -121,7 +121,7 @@ export default function Nutrition() {
 
     fetchExistingNutrition();
     return () => {
-      active = false;
+      controller.abort();
     };
   }, []);
 
@@ -201,7 +201,7 @@ export default function Nutrition() {
 
   if (initialLoading) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-6">
+      <div className="min-h-[60vh] flex items-center justify-center p-6" role="status" aria-label="Loading nutrition">
         <div className="flex flex-col items-center gap-4">
           <div className="h-12 w-12 rounded-full border-2 border-emerald-500/30 border-t-emerald-400 animate-spin" />
           <p className="text-sm text-gray-400">Loading your nutrition profile...</p>
@@ -211,8 +211,8 @@ export default function Nutrition() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 px-4 py-6 sm:px-6 lg:px-8">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <div>
+      <div className="space-y-8">
         {/* Header */}
         <motion.div
           initial={{ opacity: 0, y: -12 }}
@@ -299,6 +299,7 @@ export default function Nutrition() {
                 <button
                   key={pref.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => setDietPreference(pref.id)}
                   className={`text-left rounded-xl p-4 bg-gray-950/70 border transition-all duration-200 cursor-pointer ${
                     isSelected

@@ -2,10 +2,11 @@ from __future__ import annotations
 import re
 import uuid
 import json
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel, Field, field_validator
 from database import get_connection, log_activity
 from auth import get_current_user
+from rate_limit import enforce_rate_limit
 from ai_engine import (
     NutritionCalculationError,
     calculate_bmr_and_tdee,
@@ -57,8 +58,9 @@ class NutritionRequest(BaseModel):
 
 
 @router.post("/chat")
-async def chat(body: ChatRequest, current_user: dict = Depends(get_current_user)):
+async def chat(body: ChatRequest, request: Request, current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    enforce_rate_limit(request, "ai_chat", subject_id=user_id)
     clean_message = body.message
     conn = get_connection()
     try:
@@ -162,8 +164,9 @@ def clear_ai_history(current_user: dict = Depends(get_current_user)):
         conn.close()
 
 @router.post("/nutrition")
-async def create_nutrition(body: NutritionRequest, current_user: dict = Depends(get_current_user)):
+async def create_nutrition(body: NutritionRequest, request: Request, current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    enforce_rate_limit(request, "ai_generate", subject_id=user_id)
     conn = get_connection()
     try:
         profile = conn.execute("SELECT * FROM user_profiles WHERE user_id = ?", (user_id,)).fetchone()

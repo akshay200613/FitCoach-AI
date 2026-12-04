@@ -178,12 +178,14 @@ function AuthForm({ mode }) {
                   clearFieldError('fullName');
                 }}
                 disabled={submitting}
+                aria-invalid={Boolean(fieldErrors.fullName)}
+                aria-describedby={fieldErrors.fullName ? 'fullName-error' : undefined}
                 placeholder="Alex Morgan"
                 className={getInputClassName(Boolean(fieldErrors.fullName))}
               />
             </div>
             {fieldErrors.fullName && (
-              <p className="mt-1.5 text-xs text-red-400">{fieldErrors.fullName}</p>
+              <p id="fullName-error" role="alert" className="mt-1.5 text-xs text-red-400">{fieldErrors.fullName}</p>
             )}
           </div>
         )}
@@ -209,12 +211,14 @@ function AuthForm({ mode }) {
                 clearFieldError('email');
               }}
               disabled={submitting}
+              aria-invalid={Boolean(fieldErrors.email)}
+              aria-describedby={fieldErrors.email ? 'email-error' : undefined}
               placeholder="you@example.com"
               className={getInputClassName(Boolean(fieldErrors.email))}
             />
           </div>
           {fieldErrors.email && (
-            <p className="mt-1.5 text-xs text-red-400">{fieldErrors.email}</p>
+            <p id="email-error" role="alert" className="mt-1.5 text-xs text-red-400">{fieldErrors.email}</p>
           )}
         </div>
 
@@ -238,6 +242,8 @@ function AuthForm({ mode }) {
                 clearFieldError('password');
               }}
               disabled={submitting}
+              aria-invalid={Boolean(fieldErrors.password)}
+              aria-describedby={fieldErrors.password ? 'password-error' : undefined}
               placeholder="••••••••"
               className={getInputClassName(Boolean(fieldErrors.password), true)}
             />
@@ -248,7 +254,7 @@ function AuthForm({ mode }) {
             />
           </div>
           {fieldErrors.password && (
-            <p className="mt-1.5 text-xs text-red-400">{fieldErrors.password}</p>
+            <p id="password-error" role="alert" className="mt-1.5 text-xs text-red-400">{fieldErrors.password}</p>
           )}
         </div>
 
@@ -273,6 +279,8 @@ function AuthForm({ mode }) {
                   clearFieldError('confirmPassword');
                 }}
                 disabled={submitting}
+                aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                aria-describedby={fieldErrors.confirmPassword ? 'confirmPassword-error' : undefined}
                 placeholder="••••••••"
                 className={getInputClassName(Boolean(fieldErrors.confirmPassword), true)}
               />
@@ -283,7 +291,7 @@ function AuthForm({ mode }) {
               />
             </div>
             {fieldErrors.confirmPassword && (
-              <p className="mt-1.5 text-xs text-red-400">
+              <p id="confirmPassword-error" role="alert" className="mt-1.5 text-xs text-red-400">
                 {fieldErrors.confirmPassword}
               </p>
             )}

@@ -1,36 +1,58 @@
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { api } from './api';
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import { api, isAbortError } from './api';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const [health, setHealth] = useState(null);
+  const [goals, setGoals] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    const token = localStorage.getItem('fitcoach_token');
-    if (token) {
-      api.getMe()
-        .then(data => { setUser(data.user); })
-        .catch(() => { localStorage.removeItem('fitcoach_token'); })
-        .finally(() => setLoading(false));
-    } else {
-      setLoading(false);
-    }
+  const applyMePayload = useCallback((data) => {
+    setUser(data?.user || null);
+    setProfile(data?.profile || null);
+    setHealth(data?.health || null);
+    setGoals(data?.goals || null);
   }, []);
 
   useEffect(() => {
+    const token = localStorage.getItem('fitcoach_token');
+    if (!token) {
+      setLoading(false);
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    api.getMe({ signal: controller.signal })
+      .then((data) => {
+        applyMePayload(data);
+      })
+      .catch((err) => {
+        if (isAbortError(err)) return;
+        localStorage.removeItem('fitcoach_token');
+        applyMePayload(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [applyMePayload]);
+
+  useEffect(() => {
     const handleUnauthorized = () => {
-      setUser(null);
+      applyMePayload(null);
     };
     const handleStorage = (e) => {
       if (e.key === 'fitcoach_token') {
         if (!e.newValue) {
-          setUser(null);
+          applyMePayload(null);
         } else {
           api.getMe()
-            .then(data => { setUser(data.user); })
-            .catch(() => { setUser(null); });
+            .then((data) => applyMePayload(data))
+            .catch(() => applyMePayload(null));
         }
       }
     };
@@ -40,35 +62,40 @@ export function AuthProvider({ children }) {
       window.removeEventListener('fitcoach:unauthorized', handleUnauthorized);
       window.removeEventListener('storage', handleStorage);
     };
-  }, []);
+  }, [applyMePayload]);
 
-  const login = async (email, password) => {
+  const login = useCallback(async (email, password) => {
     const data = await api.login({ email, password });
     localStorage.setItem('fitcoach_token', data.token);
     setUser(data.user);
     return data.user;
-  };
+  }, []);
 
-  const register = async (email, password, full_name) => {
+  const register = useCallback(async (email, password, full_name) => {
     const data = await api.register({ email, password, full_name });
     localStorage.setItem('fitcoach_token', data.token);
     setUser(data.user);
     return data.user;
-  };
+  }, []);
 
   const logout = useCallback(() => {
     localStorage.removeItem('fitcoach_token');
-    setUser(null);
-  }, []);
+    applyMePayload(null);
+  }, [applyMePayload]);
 
   const refreshUser = useCallback(async () => {
     const data = await api.getMe();
-    setUser(data.user);
+    applyMePayload(data);
     return data.user;
-  }, []);
+  }, [applyMePayload]);
+
+  const value = useMemo(
+    () => ({ user, profile, health, goals, loading, login, register, logout, refreshUser }),
+    [user, profile, health, goals, loading, login, register, logout, refreshUser]
+  );
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, register, logout, refreshUser }}>
+    <AuthContext.Provider value={value}>
       {children}
     </AuthContext.Provider>
   );

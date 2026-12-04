@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, memo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   Dumbbell,
@@ -15,7 +15,7 @@ import {
   Check,
   X,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
 
 const DIFFICULTY_STYLES = {
@@ -98,7 +98,7 @@ function SectionAccordion({ title, subtitle, duration, items, icon: Icon, accent
   );
 }
 
-function ExerciseCard({ exercise, index, dayName, dayExercises, onSubstituteConfirmed }) {
+const ExerciseCard = memo(function ExerciseCard({ exercise, index, dayName, dayExercises, onSubstituteConfirmed }) {
   const [showDemo, setShowDemo] = useState(false);
   const [showInstructions, setShowInstructions] = useState(false);
   const [showMistakes, setShowMistakes] = useState(false);
@@ -496,7 +496,7 @@ function ExerciseCard({ exercise, index, dayName, dayExercises, onSubstituteConf
       </AnimatePresence>
     </motion.div>
   );
-}
+});
 
 export default function WorkoutPlan() {
   const { user } = useAuth();
@@ -513,17 +513,17 @@ export default function WorkoutPlan() {
   const [decidingRecId, setDecidingRecId] = useState('');
 
   useEffect(() => {
-    let isMounted = true;
+    const controller = new AbortController();
 
     async function fetchPlan() {
       try {
         setLoading(true);
         setError('');
         const [data, recData] = await Promise.all([
-          api.getActivePlan(),
-          api.getWorkoutRecommendations().catch(() => ({ pending: [] })),
+          api.getActivePlan({ signal: controller.signal }),
+          api.getWorkoutRecommendations({ signal: controller.signal }).catch(() => ({ pending: [] })),
         ]);
-        if (!isMounted) return;
+        if (controller.signal.aborted) return;
         const activePlan = data?.plan || null;
         setPlan(activePlan);
         setRecommendations(recData?.pending || []);
@@ -531,16 +531,16 @@ export default function WorkoutPlan() {
           setSelectedDayIndex(getDefaultDayIndex(activePlan.schedule));
         }
       } catch (err) {
-        if (!isMounted) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err.message || 'Failed to load workout plan');
       } finally {
-        if (isMounted) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       }
     }
 
     fetchPlan();
     return () => {
-      isMounted = false;
+      controller.abort();
     };
   }, []);
 
@@ -617,7 +617,7 @@ export default function WorkoutPlan() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 flex flex-col items-center justify-center p-6">
+      <div className="min-h-[60vh] flex flex-col items-center justify-center p-6" role="status" aria-label="Loading workout plan">
         <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-emerald-500" />
         <p className="mt-4 text-sm text-gray-400">Loading your workout plan...</p>
       </div>
@@ -626,7 +626,7 @@ export default function WorkoutPlan() {
 
   if (!plan) {
     return (
-      <div className="min-h-screen bg-gray-950 text-white p-4 sm:p-8 flex items-center justify-center">
+      <div className="min-h-[60vh] text-white p-4 sm:p-8 flex items-center justify-center">
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
@@ -676,12 +676,12 @@ export default function WorkoutPlan() {
   const safetyNotes = Array.isArray(plan.safetyNotes) ? plan.safetyNotes : [];
 
   return (
-    <div className="min-h-screen bg-gray-950 text-white">
+    <div className="text-white">
       <motion.div
         initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3 }}
-        className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6"
+        className="max-w-5xl mx-auto space-y-6"
       >
         {/* Header */}
         <div className="bg-gray-900 border border-gray-800 rounded-2xl p-6">
@@ -825,7 +825,7 @@ export default function WorkoutPlan() {
 
         {/* Day Selector Tabs */}
         {schedule.length > 0 && (
-          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+          <div role="tablist" aria-label="Workout schedule days" className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
             {schedule.map((dayItem, idx) => {
               const isSelected = idx === safeIndex;
               const isRest = Boolean(dayItem.isRestDay);
@@ -833,6 +833,8 @@ export default function WorkoutPlan() {
                 <button
                   key={`${dayItem.day}-${idx}`}
                   type="button"
+                  role="tab"
+                  aria-selected={isSelected}
                   onClick={() => handleSelectDay(idx)}
                   className={`px-4 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap transition-all flex items-center gap-2 border cursor-pointer shrink-0 ${
                     isSelected

@@ -1,8 +1,9 @@
 from __future__ import annotations
 import logging
-from fastapi import APIRouter, HTTPException, Depends, status
+from fastapi import APIRouter, HTTPException, Depends, Request, status
 from pydantic import BaseModel, Field
 from database import get_connection, log_activity
+from rate_limit import enforce_rate_limit
 from auth import (
     require_admin,
     verify_password,
@@ -25,7 +26,8 @@ class UpdateRoleRequest(BaseModel):
     role: str = Field(..., min_length=1, max_length=32)
 
 @router.post("/login")
-def admin_login(body: AdminLoginRequest):
+def admin_login(body: AdminLoginRequest, request: Request):
+    enforce_rate_limit(request, "auth_login")
     clean_email = body.email.lower().strip()
     if not clean_email or not body.password:
         raise HTTPException(status_code=400, detail="Email and password are required")

@@ -3,10 +3,11 @@ import uuid
 import json
 import math
 import datetime
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from database import get_connection, log_activity
 from auth import get_current_user
+from rate_limit import enforce_rate_limit
 from ai_engine import generate_workout_plan
 from ai_schemas import validate_and_sanitize_plan
 from exercise_catalog import (
@@ -154,8 +155,9 @@ def _parse_date(val) -> datetime.date | None:
         return None
 
 @router.post("/generate")
-async def generate_plan(current_user: dict = Depends(get_current_user)):
+async def generate_plan(request: Request, current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    enforce_rate_limit(request, "ai_generate", subject_id=user_id)
     conn = get_connection()
     try:
         profile, goals, user_context = _load_user_fitness_context(
@@ -619,8 +621,9 @@ def get_workout_recommendations(current_user: dict = Depends(get_current_user)):
 
 
 @router.post("/recommendations/generate")
-async def generate_workout_recommendations(current_user: dict = Depends(get_current_user)):
+async def generate_workout_recommendations(request: Request, current_user: dict = Depends(get_current_user)):
     user_id = current_user["id"]
+    enforce_rate_limit(request, "ai_generate", subject_id=user_id)
     conn = get_connection()
     try:
         return await generate_and_persist_recommendations(

@@ -16,8 +16,9 @@ import {
   X,
   Check
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
+import { formatLongDate } from '../utils/date';
 
 const EQUIPMENT_OPTIONS = [
   'Bodyweight',
@@ -84,13 +85,7 @@ function getInitials(name, email) {
 
 function formatDate(dateString) {
   if (!dateString) return 'Recently joined';
-  const parsed = new Date(dateString);
-  if (Number.isNaN(parsed.getTime())) return 'Recently joined';
-  return parsed.toLocaleDateString('en-US', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric'
-  });
+  return formatLongDate(dateString) || 'Recently joined';
 }
 
 function calculateBmi(heightCm, weightKg) {
@@ -250,12 +245,10 @@ export default function Profile() {
     setLoading(true);
     setError('');
     try {
-      const [meRes, onboardingRes] = await Promise.all([
-        api.getMe(),
-        api.getOnboardingData()
-      ]);
-      applyProfileResponse(meRes, onboardingRes);
+      const meRes = await api.getMe();
+      applyProfileResponse(meRes, null);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err.message || 'Failed to load profile data.');
     } finally {
       setLoading(false);
@@ -263,23 +256,33 @@ export default function Profile() {
   }, [applyProfileResponse]);
 
   useEffect(() => {
-    let active = true;
-    Promise.all([api.getMe(), api.getOnboardingData()])
-      .then(([meRes, onboardingRes]) => {
-        if (!active) return;
-        applyProfileResponse(meRes, onboardingRes);
+    const controller = new AbortController();
+    api.getMe({ signal: controller.signal })
+      .then((meRes) => {
+        if (!controller.signal.aborted) applyProfileResponse(meRes, null);
       })
       .catch((err) => {
-        if (!active) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err.message || 'Failed to load profile data.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [applyProfileResponse]);
+
+  useEffect(() => {
+    if (!showDeleteModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !deletingAccount) {
+        setShowDeleteModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showDeleteModal, deletingAccount]);
 
   const displayUser = userData || authUser || {};
   const initials = useMemo(
@@ -330,13 +333,13 @@ export default function Profile() {
       await api.updateProfile(payload);
       const nextBmi = calculateBmi(payload.height_cm, payload.current_weight_kg);
       const updatedProfile = {
-        ...(profile || {}),
+        ...profile,
         ...payload,
         bmi: nextBmi ?? profile?.bmi ?? null
       };
       setProfile(updatedProfile);
       if (trimmedName) {
-        setUserData((prev) => ({ ...(prev || {}), full_name: trimmedName }));
+        setUserData((prev) => ({ ...prev, full_name: trimmedName }));
       }
       setEditingPersonal(false);
       if (typeof refreshUser === 'function') {
@@ -399,12 +402,13 @@ export default function Profile() {
     try {
       await api.updateProfile(payload);
       const updatedProfile = {
-        ...(profile || {}),
+        ...profile,
         ...payload,
         available_equipment: JSON.stringify(payload.available_equipment)
       };
       setProfile(updatedProfile);
       setEditingFitness(false);
+      if (typeof refreshUser === 'function') refreshUser().catch(() => {});
       showToast('success', 'Fitness profile updated successfully.');
     } catch (err) {
       showToast('error', err.message || 'Failed to update fitness profile.');
@@ -433,8 +437,9 @@ export default function Profile() {
 
     try {
       await api.saveHealth(payload);
-      setHealth({ ...(health || {}), ...payload });
+      setHealth({ ...health, ...payload });
       setEditingHealth(false);
+      if (typeof refreshUser === 'function') refreshUser().catch(() => {});
       showToast('success', 'Health information updated successfully.');
     } catch (err) {
       showToast('error', err.message || 'Failed to update health information.');
@@ -464,8 +469,9 @@ export default function Profile() {
 
     try {
       await api.saveGoals(payload);
-      setGoals({ ...(goals || {}), ...payload });
+      setGoals({ ...goals, ...payload });
       setEditingGoals(false);
+      if (typeof refreshUser === 'function') refreshUser().catch(() => {});
       showToast('success', 'Fitness goals updated successfully.');
     } catch (err) {
       showToast('error', err.message || 'Failed to update fitness goals.');
@@ -563,7 +569,7 @@ export default function Profile() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex flex-col items-center justify-center px-4">
+      <div className="min-h-[60vh] flex flex-col items-center justify-center px-4" role="status" aria-label="Loading profile">
         <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-b-2 border-emerald-500 mb-4" />
         <p className="text-sm text-gray-400">Loading your FitCoach AI profile...</p>
       </div>
@@ -572,7 +578,7 @@ export default function Profile() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center px-4">
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
         <div className="max-w-md w-full bg-gray-900 border border-red-500/30 rounded-xl p-6 text-center space-y-4">
           <div className="mx-auto w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center text-red-400">
             <X className="w-6 h-6" />
@@ -592,11 +598,13 @@ export default function Profile() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 py-8 px-4 sm:px-6 lg:px-8">
+    <div>
       <div className="max-w-5xl mx-auto space-y-6">
         <AnimatePresence>
           {toast && (
             <motion.div
+              role="status"
+              aria-live="polite"
               initial={{ opacity: 0, y: -16 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
@@ -1512,6 +1520,9 @@ export default function Profile() {
             onClick={() => !deletingAccount && setShowDeleteModal(false)}
           >
             <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-account-title"
               initial={{ opacity: 0, scale: 0.95, y: 12 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 12 }}
@@ -1525,7 +1536,7 @@ export default function Profile() {
                     <Trash2 className="w-5 h-5" />
                   </div>
                   <div>
-                    <h3 className="text-lg font-bold text-white">Delete Account</h3>
+                    <h3 id="delete-account-title" className="text-lg font-bold text-white">Delete Account</h3>
                     <p className="text-xs text-red-400">This action cannot be undone</p>
                   </div>
                 </div>

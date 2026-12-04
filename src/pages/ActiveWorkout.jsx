@@ -14,7 +14,7 @@ import {
   Timer,
   Video,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
 import { parseDefaultReps, parseSetSubmissionValues } from '../utils/workoutSet';
 
@@ -145,11 +145,11 @@ export default function ActiveWorkout() {
   };
 
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     api
-      .getActivePlan()
+      .getActivePlan({ signal: controller.signal })
       .then((data) => {
-        if (!active) return;
+        if (controller.signal.aborted) return;
         const activePlan = data?.plan || null;
         setPlan(activePlan);
         if (activePlan && Array.isArray(activePlan.schedule)) {
@@ -162,14 +162,14 @@ export default function ActiveWorkout() {
         }
       })
       .catch((err) => {
-        if (!active) return;
+        if (isAbortError(err) || controller.signal.aborted) return;
         setError(err.message || 'Failed to load your active workout plan.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [targetDayName]);
 
@@ -496,7 +496,7 @@ export default function ActiveWorkout() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
+      <div className="min-h-[60vh] flex items-center justify-center p-4" role="status" aria-label="Loading workout">
         <div className="flex flex-col items-center gap-4">
           <div className="h-12 w-12 rounded-full border-4 border-gray-800 border-t-emerald-500 animate-spin" />
           <p className="text-gray-400 text-sm font-medium">
@@ -509,7 +509,7 @@ export default function ActiveWorkout() {
 
   if (error) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
+      <div className="min-h-[60vh] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-gray-900 border border-gray-800 rounded-2xl p-6 text-center space-y-4">
           <div className="w-12 h-12 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center mx-auto">
             <X className="w-6 h-6" />
@@ -539,7 +539,7 @@ export default function ActiveWorkout() {
 
   if (!plan) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
+      <div className="min-h-[60vh] flex items-center justify-center p-4">
         <motion.div
           initial={{ opacity: 0, y: 16 }}
           animate={{ opacity: 1, y: 0 }}
@@ -579,7 +579,7 @@ export default function ActiveWorkout() {
 
   if (workoutState === 'idle' && isRestDay) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 p-4 sm:p-6 lg:p-8 flex items-center justify-center">
+      <div className="min-h-[60vh] p-4 flex items-center justify-center">
         <motion.div
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -685,10 +685,10 @@ export default function ActiveWorkout() {
       : currentExercise;
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 p-4 sm:p-6 lg:p-8">
+    <div>
       <div className="max-w-4xl mx-auto space-y-6">
         {actionError && (
-          <div className="bg-rose-500/10 border border-rose-500/30 text-rose-300 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
+          <div role="alert" className="bg-rose-500/10 border border-rose-500/30 text-rose-300 rounded-xl px-4 py-3 flex items-center justify-between gap-3">
             <span className="text-sm">{actionError}</span>
             <button
               type="button"

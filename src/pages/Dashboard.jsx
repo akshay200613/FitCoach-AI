@@ -20,7 +20,7 @@ import {
   Scale,
   CheckCircle2,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
 import { useAuth } from '../AuthContext';
 import { formatFullDate } from '../utils/date';
 
@@ -77,8 +77,7 @@ function formatSessionDate(dateStr) {
 
 function DashboardSkeleton() {
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 p-4 sm:p-6 lg:p-8">
-      <div className="max-w-7xl mx-auto space-y-6 animate-pulse">
+    <div className="space-y-6 animate-pulse">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div className="space-y-2">
             <div className="h-4 w-36 bg-gray-800 rounded" />
@@ -146,19 +145,21 @@ function DashboardSkeleton() {
           </div>
         </div>
       </div>
-    </div>
   );
 }
 
-async function fetchDashboardPayload() {
+async function fetchDashboardPayload(signal, authData = null) {
+  const hasAuthProfile = Boolean(authData?.profile || authData?.goals);
   const [statsRes, planRes, onboardingRes, sessionsRes, recsRes, progressRes, nutritionRes] = await Promise.all([
-    api.getWorkoutStats(),
-    api.getActivePlan(),
-    api.getOnboardingData(),
-    api.getSessions().catch(() => ({ sessions: [] })),
-    api.getWorkoutRecommendations().catch(() => ({ pending: [] })),
-    api.getProgressSummary().catch(() => null),
-    api.getNutrition().catch(() => null),
+    api.getWorkoutStats({ signal }),
+    api.getActivePlan({ signal }),
+    hasAuthProfile
+      ? Promise.resolve({ profile: authData.profile, health: authData.health, goals: authData.goals })
+      : api.getOnboardingData({ signal }),
+    api.getSessions({ signal }).catch(() => ({ sessions: [] })),
+    api.getWorkoutRecommendations({ signal }).catch(() => ({ pending: [] })),
+    api.getProgressSummary({ signal }).catch(() => null),
+    api.getNutrition({ signal }).catch(() => null),
   ]);
 
   let sessions = [];
@@ -180,7 +181,7 @@ async function fetchDashboardPayload() {
 }
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user, profile: authProfile, health: authHealth, goals: authGoals } = useAuth();
   const navigate = useNavigate();
 
   const [stats, setStats] = useState(null);
@@ -212,34 +213,42 @@ export default function Dashboard() {
     setLoading(true);
     setError('');
     try {
-      const payload = await fetchDashboardPayload();
+      const payload = await fetchDashboardPayload(undefined, {
+        profile: authProfile,
+        health: authHealth,
+        goals: authGoals,
+      });
       applyDashboardPayload(payload);
     } catch (err) {
+      if (isAbortError(err)) return;
       setError(err?.message || 'Failed to load dashboard data. Please try again.');
     } finally {
       setLoading(false);
     }
-  }, [applyDashboardPayload]);
+  }, [applyDashboardPayload, authProfile, authHealth, authGoals]);
 
   useEffect(() => {
-    let active = true;
-    fetchDashboardPayload()
+    const controller = new AbortController();
+    fetchDashboardPayload(controller.signal, {
+      profile: authProfile,
+      health: authHealth,
+      goals: authGoals,
+    })
       .then((payload) => {
-        if (active) applyDashboardPayload(payload);
+        if (!controller.signal.aborted) applyDashboardPayload(payload);
       })
       .catch((err) => {
-        if (active) {
-          setError(err?.message || 'Failed to load dashboard data. Please try again.');
-        }
+        if (isAbortError(err) || controller.signal.aborted) return;
+        setError(err?.message || 'Failed to load dashboard data. Please try again.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (!controller.signal.aborted) setLoading(false);
       });
 
     return () => {
-      active = false;
+      controller.abort();
     };
-  }, [applyDashboardPayload]);
+  }, [applyDashboardPayload, authProfile, authHealth, authGoals]);
 
   const handleGeneratePlan = async () => {
     setGeneratingPlan(true);
@@ -280,7 +289,7 @@ export default function Dashboard() {
 
   if (error && !stats && !onboardingData) {
     return (
-      <div className="min-h-screen bg-gray-950 text-gray-100 flex items-center justify-center p-4">
+      <div className="min-h-[60vh] flex items-center justify-center p-4">
         <motion.div
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
@@ -411,12 +420,12 @@ export default function Dashboard() {
   ];
 
   return (
-    <div className="min-h-screen bg-gray-950 text-gray-100 p-4 sm:p-6 lg:p-8">
+    <div>
       <motion.div
         variants={containerVariants}
         initial="hidden"
         animate="visible"
-        className="max-w-7xl mx-auto space-y-6"
+        className="space-y-6"
       >
         <AnimatePresence>
           {error && (

@@ -18,7 +18,8 @@ import {
   UserCheck,
   LogOut,
 } from 'lucide-react';
-import { api } from '../api';
+import { api, isAbortError } from '../api';
+import { formatDateTime as formatUtcDateTime } from '../utils/date';
 
 const CATEGORY_TABS = [
   { id: 'all', label: 'All Actions' },
@@ -41,17 +42,7 @@ const CATEGORY_BADGES = {
 
 function formatDateTime(val) {
   if (!val) return '—';
-  const normalized =
-    typeof val === 'string' && !val.includes('T') ? val.replace(' ', 'T') + 'Z' : val;
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) return String(val);
-  return date.toLocaleString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  return formatUtcDateTime(val) || String(val);
 }
 
 function formatActionLabel(action) {
@@ -77,59 +68,90 @@ export default function Admin() {
 
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedUserId, setSelectedUserId] = useState('');
   const [selectedUserLabel, setSelectedUserLabel] = useState('');
   const [updatingRoleId, setUpdatingRoleId] = useState(null);
 
   useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  useEffect(() => {
+    const handleAdminUnauthorized = () => {
+      navigate('/admin/login', { replace: true });
+    };
+    window.addEventListener('fitcoach:admin-unauthorized', handleAdminUnauthorized);
+
     const token = localStorage.getItem('fitcoach_admin_token');
     if (!token) {
       navigate('/admin/login', { replace: true });
-      return;
+      return () => window.removeEventListener('fitcoach:admin-unauthorized', handleAdminUnauthorized);
     }
-    api.getAdminMe()
+    const controller = new AbortController();
+    api.getAdminMe({ signal: controller.signal })
       .then((res) => {
-        setAdminUser(res.admin);
-        setAuthChecking(false);
+        if (!controller.signal.aborted) {
+          setAdminUser(res.admin);
+          setAuthChecking(false);
+        }
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isAbortError(err)) return;
         localStorage.removeItem('fitcoach_admin_token');
         navigate('/admin/login', { replace: true });
       });
+
+    return () => {
+      controller.abort();
+      window.removeEventListener('fitcoach:admin-unauthorized', handleAdminUnauthorized);
+    };
   }, [navigate]);
 
   const loadAdminData = useCallback(
-    async (isManualRefresh = false) => {
+    async (isManualRefresh = false, signal = undefined) => {
       if (authChecking || !adminUser) return;
       if (isManualRefresh) setRefreshing(true);
       setError('');
       try {
         const [overviewRes, actionsRes, usersRes] = await Promise.all([
-          api.getAdminOverview(),
-          api.getAdminActions({
-            category,
-            user_id: selectedUserId || undefined,
-            search: search.trim() || undefined,
-            limit: 200,
-          }),
-          api.getAdminUsers(),
+          api.getAdminOverview({ signal }),
+          api.getAdminActions(
+            {
+              category,
+              user_id: selectedUserId || undefined,
+              search: debouncedSearch.trim() || undefined,
+              limit: 200,
+            },
+            { signal }
+          ),
+          api.getAdminUsers({ signal }),
         ]);
+        if (signal?.aborted) return;
         setOverview(overviewRes);
         setActions(Array.isArray(actionsRes?.actions) ? actionsRes.actions : []);
         setTotalActions(actionsRes?.total ?? 0);
         setUsers(Array.isArray(usersRes?.users) ? usersRes.users : []);
       } catch (err) {
+        if (isAbortError(err)) return;
         setError(err.message || 'Failed to load admin portal data.');
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (!signal?.aborted) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [authChecking, adminUser, category, selectedUserId, search]
+    [authChecking, adminUser, category, selectedUserId, debouncedSearch]
   );
 
   useEffect(() => {
-    loadAdminData(false);
+    const controller = new AbortController();
+    loadAdminData(false, controller.signal);
+    return () => controller.abort();
   }, [loadAdminData]);
 
   const handleAdminLogout = () => {
